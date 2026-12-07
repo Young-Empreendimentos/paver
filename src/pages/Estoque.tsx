@@ -155,7 +155,7 @@ function MovimentosTab({ itens, movimentos }: { itens: EstoqueItem[]; movimentos
 }
 
 // ---------------- Inventário: detalhe (contagem física × sistema) ----------------
-function InventarioDetalhe({ inventario, itens, onVoltar }: { inventario: EstoqueInventario; itens: EstoqueItem[]; onVoltar: () => void }) {
+function InventarioDetalhe({ inventario, itens, obraNome, onVoltar }: { inventario: EstoqueInventario; itens: EstoqueItem[]; obraNome: string; onVoltar: () => void }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const { user } = useAuth();
@@ -226,7 +226,7 @@ function InventarioDetalhe({ inventario, itens, onVoltar }: { inventario: Estoqu
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="sm" onClick={onVoltar} className="font-body"><ArrowLeft className="h-4 w-4 mr-1" /> Voltar</Button>
-        <span className="font-heading text-sm">Inventário · {mes}</span>
+        <span className="font-heading text-sm">Inventário · {mes}{obraNome ? ` · ${obraNome}` : ''}</span>
         {aplicadoEm ? (
           <Badge className="ml-auto text-[10px] font-body bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300"><CheckCircle2 className="h-3 w-3 mr-0.5" /> Aplicado ao estoque</Badge>
         ) : (
@@ -300,7 +300,7 @@ function InventarioDetalhe({ inventario, itens, onVoltar }: { inventario: Estoqu
 }
 
 // ---------------- Inventário: aba (lista + novo) ----------------
-function InventarioTab({ obraId, itens, saldoMap }: { obraId: string; itens: EstoqueItem[]; saldoMap: Map<string, number> }) {
+function InventarioTab({ obraId, obraNome, itens, saldoMap }: { obraId: string; obraNome: string; itens: EstoqueItem[]; saldoMap: Map<string, number> }) {
   const { user } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -337,10 +337,11 @@ function InventarioTab({ obraId, itens, saldoMap }: { obraId: string; itens: Est
     catch (e: any) { toast({ title: 'Erro', description: e.message, variant: 'destructive' }); }
   };
 
-  if (aberto) return <InventarioDetalhe inventario={aberto} itens={itens} onVoltar={() => setAberto(null)} />;
+  if (aberto) return <InventarioDetalhe inventario={aberto} itens={itens} obraNome={obraNome} onVoltar={() => setAberto(null)} />;
 
   return (
     <div className="space-y-3">
+      <div className="flex items-center gap-1.5 text-sm font-heading"><ClipboardCheck className="h-4 w-4 text-accent" /> Inventário da obra: {obraNome || '—'}</div>
       <Card>
         <CardContent className="p-3 flex flex-wrap items-end gap-2">
           <div>
@@ -367,6 +368,7 @@ function InventarioTab({ obraId, itens, saldoMap }: { obraId: string; itens: Est
                   <ClipboardCheck className="h-4 w-4 text-accent" />
                   <span className="font-body text-sm font-medium">{(inv.competencia || '').slice(0, 7).split('-').reverse().join('/')}</span>
                   <span className="text-xs text-muted-foreground font-body">criado {new Date(inv.created_at).toLocaleDateString('pt-BR')}</span>
+                  {inv.aplicado_em && <Badge className="text-[10px] font-body bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300"><CheckCircle2 className="h-3 w-3 mr-0.5" /> Aplicado</Badge>}
                 </div>
                 <div className="flex items-center gap-1">
                   <Button variant="outline" size="sm" className="font-body" onClick={() => setAberto(inv)}>Abrir</Button>
@@ -602,6 +604,7 @@ export default function Estoque() {
       </div>
 
       <div className="max-w-sm">
+        <label className="text-xs text-muted-foreground font-body block mb-1">Obra (vale pra todas as abas — Saldo, Entrada, Movimentos e Inventário)</label>
         <Select value={obraAtual?.id ?? ''} onValueChange={setObraSel}>
           <SelectTrigger className="font-body"><SelectValue placeholder="Escolha a obra" /></SelectTrigger>
           <SelectContent>
@@ -628,7 +631,7 @@ export default function Estoque() {
               <TabsContent value="saldo" className="pt-2"><SaldoTab itens={itens} movimentos={movimentos} /></TabsContent>
               <TabsContent value="entrada" className="pt-2"><EntradaTab obraId={obraId} itens={itens} /></TabsContent>
               <TabsContent value="movimentos" className="pt-2"><MovimentosTab itens={itens} movimentos={movimentos} /></TabsContent>
-              <TabsContent value="inventario" className="pt-2"><InventarioTab obraId={obraId} itens={itens} saldoMap={saldoMap} /></TabsContent>
+              <TabsContent value="inventario" className="pt-2"><InventarioTab obraId={obraId} obraNome={obraAtual?.nome ?? ''} itens={itens} saldoMap={saldoMap} /></TabsContent>
             </>
           )}
         </Tabs>
