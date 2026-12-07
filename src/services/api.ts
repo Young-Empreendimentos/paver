@@ -936,6 +936,7 @@ export interface EstoqueInventario {
   obra_id: string;
   competencia: string; // YYYY-MM-DD (1º dia do mês)
   observacao: string | null;
+  aplicado_em?: string | null; // quando ajustou o saldo pro físico contado
   created_by: string | null;
   created_at: string;
 }
@@ -1038,6 +1039,30 @@ export async function updateInventarioItem(id: string, updates: Partial<EstoqueI
   const { data, error } = await paverDb.from('paver_estoque_inventario_itens' as any).update(updates as any).eq('id', id).select().single();
   if (error) throw error;
   return data as unknown as EstoqueInventarioItem;
+}
+
+/**
+ * Aplica o inventário: ajusta o SALDO do sistema pra bater com o físico contado.
+ * Pra cada item contado (saldo_fisico != null) com diferença, cria um movimento de
+ * acerto (entrada se faltava, saída se sobrava). Serve de inventário inicial também.
+ * Retorna quantos acertos foram feitos.
+ */
+export async function aplicarInventario(inventarioId: string, obraId: string, userId: string): Promise<number> {
+  const [linhas, saldo] = await Promise.all([fetchInventarioItens(inventarioId), fetchEstoqueSaldo(obraId)]);
+  const hoje = new Date().toISOString().slice(0, 10);
+  const rows = linhas
+    .filter((li) => li.saldo_fisico != null)
+    .map((li) => ({ li, delta: Number(li.saldo_fisico) - (saldo.get(li.item_id) || 0) }))
+    .filter(({ delta }) => Math.round(delta * 100) !== 0)
+    .map(({ li, delta }) => ({
+      obra_id: obraId, item_id: li.item_id, diario_id: null, nota_id: null,
+      tipo: (delta > 0 ? 'entrada' : 'saida') as EstoqueTipoMov, quantidade: Math.abs(delta),
+      valor_unitario: null, data: hoje, observacao: 'Ajuste de inventário', created_by: userId,
+    }));
+  if (rows.length > 0) await insertEstoqueMovimentos(rows);
+  const { error } = await paverDb.from('paver_estoque_inventarios' as any).update({ aplicado_em: new Date().toISOString() } as any).eq('id', inventarioId);
+  if (error) throw error;
+  return rows.length;
 }
 
 // ---------- NF de produtos → entradas (edge function estoque-extrair-nf) ----------

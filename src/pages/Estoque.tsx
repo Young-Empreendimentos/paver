@@ -16,7 +16,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import {
   fetchObras, fetchEstoqueItens, fetchEstoqueMovimentos, fetchInventarios, fetchInventarioItens,
-  createInventario, deleteInventario, insertInventarioItens, updateInventarioItem,
+  createInventario, deleteInventario, insertInventarioItens, updateInventarioItem, aplicarInventario,
   uploadPrivateFile, getSignedUrl, removeStorageFile, EMPREITEIROS_BUCKET,
   uploadNfPdf, extrairNf, fetchEstoqueNfMapa, fetchEstoqueNotas, lancarEntradaEstoque, normalizaDescNf,
   type EstoqueItem, type EstoqueMovimento, type EstoqueInventario, type EstoqueInventarioItem,
@@ -158,6 +158,7 @@ function MovimentosTab({ itens, movimentos }: { itens: EstoqueItem[]; movimentos
 function InventarioDetalhe({ inventario, itens, onVoltar }: { inventario: EstoqueInventario; itens: EstoqueItem[]; onVoltar: () => void }) {
   const { toast } = useToast();
   const qc = useQueryClient();
+  const { user } = useAuth();
   const nomeById = useMemo(() => new Map(itens.map((i) => [i.id, itemLabel(i)])), [itens]);
   const unById = useMemo(() => new Map(itens.map((i) => [i.id, i.unidade])), [itens]);
 
@@ -167,7 +168,26 @@ function InventarioDetalhe({ inventario, itens, onVoltar }: { inventario: Estoqu
   });
 
   const [busy, setBusy] = useState<string | null>(null);
+  const [aplicando, setAplicando] = useState(false);
+  const [aplicadoEm, setAplicadoEm] = useState<string | null>(inventario.aplicado_em ?? null);
   const invalidate = () => qc.invalidateQueries({ queryKey: ['inventario-itens', inventario.id] });
+
+  // Aplica o inventário: ajusta o saldo do sistema pra bater com o físico contado.
+  const aplicar = async () => {
+    const contados = linhas.filter((l) => l.saldo_fisico != null).length;
+    if (contados === 0) { toast({ title: 'Conte o físico primeiro', description: 'Preencha o saldo físico de pelo menos um item.', variant: 'destructive' }); return; }
+    if (!window.confirm('Aplicar o inventário? O saldo do sistema vai ser ajustado pra bater com o físico contado (gera os acertos de entrada/saída).')) return;
+    setAplicando(true);
+    try {
+      const n = await aplicarInventario(inventario.id, inventario.obra_id, user!.id);
+      setAplicadoEm(new Date().toISOString());
+      qc.invalidateQueries({ queryKey: ['estoque-movimentos', inventario.obra_id] });
+      qc.invalidateQueries({ queryKey: ['inventarios', inventario.obra_id] });
+      invalidate();
+      toast({ title: 'Inventário aplicado', description: n > 0 ? `${n} acerto(s) lançado(s) no estoque.` : 'Nada a ajustar — já batia.' });
+    } catch (e: any) { toast({ title: 'Erro ao aplicar', description: e.message, variant: 'destructive' }); }
+    finally { setAplicando(false); }
+  };
 
   const salvarFisico = async (li: EstoqueInventarioItem, valor: string) => {
     setBusy(li.id);
@@ -207,6 +227,13 @@ function InventarioDetalhe({ inventario, itens, onVoltar }: { inventario: Estoqu
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="sm" onClick={onVoltar} className="font-body"><ArrowLeft className="h-4 w-4 mr-1" /> Voltar</Button>
         <span className="font-heading text-sm">Inventário · {mes}</span>
+        {aplicadoEm ? (
+          <Badge className="ml-auto text-[10px] font-body bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300"><CheckCircle2 className="h-3 w-3 mr-0.5" /> Aplicado ao estoque</Badge>
+        ) : (
+          <Button size="sm" onClick={aplicar} disabled={aplicando} className="ml-auto bg-accent text-accent-foreground hover:bg-accent/90 font-body">
+            {aplicando ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <ClipboardCheck className="h-4 w-4 mr-1" />} Aplicar ao estoque
+          </Button>
+        )}
       </div>
       {isLoading ? (
         <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-accent" /></div>
