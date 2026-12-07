@@ -1062,6 +1062,8 @@ export async function aplicarInventario(inventarioId: string, obraId: string, us
   if (rows.length > 0) await insertEstoqueMovimentos(rows);
   const { error } = await paverDb.from('paver_estoque_inventarios' as any).update({ aplicado_em: new Date().toISOString() } as any).eq('id', inventarioId);
   if (error) throw error;
+  // Avisa no bot (Google Chat) — best effort, não falha o apply
+  try { await supabase.functions.invoke('estoque-inventario-aviso', { body: { inventario_id: inventarioId } }); } catch { /* ignora */ }
   return rows.length;
 }
 
