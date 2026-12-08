@@ -21,6 +21,7 @@ import {
   uploadNfPdf, extrairNf, fetchEstoqueNfMapa, fetchEstoqueNotas, lancarEntradaEstoque, normalizaDescNf,
   type EstoqueItem, type EstoqueMovimento, type EstoqueInventario, type EstoqueInventarioItem,
 } from '@/services/api';
+import { parseNumBR } from '@/lib/numBR';
 
 const slug = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w.-]+/g, '_');
 
@@ -192,7 +193,7 @@ function InventarioDetalhe({ inventario, itens, obraNome, onVoltar }: { inventar
   const salvarFisico = async (li: EstoqueInventarioItem, valor: string) => {
     setBusy(li.id);
     try {
-      await updateInventarioItem(li.id, { saldo_fisico: valor === '' ? null : Number(valor) });
+      await updateInventarioItem(li.id, { saldo_fisico: valor.trim() === '' ? null : parseNumBR(valor) });
       invalidate();
     } catch (e: any) { toast({ title: 'Erro', description: e.message, variant: 'destructive' }); }
     finally { setBusy(null); }
@@ -260,7 +261,7 @@ function InventarioDetalhe({ inventario, itens, obraNome, onVoltar }: { inventar
                       <TableCell className="font-body text-right">{fmtNum(Number(li.saldo_sistema))}</TableCell>
                       <TableCell className="text-right">
                         <Input
-                          type="number" inputMode="decimal" step="any"
+                          type="text" inputMode="decimal"
                           defaultValue={li.saldo_fisico == null ? '' : String(li.saldo_fisico)}
                           onBlur={(e) => { const v = e.target.value; if (v !== (li.saldo_fisico == null ? '' : String(li.saldo_fisico))) salvarFisico(li, v); }}
                           className="h-8 w-24 text-xs font-body ml-auto" placeholder="—"
@@ -431,9 +432,9 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
   const removeLinha = (idx: number) => setLinhas((prev) => prev.filter((_, i) => i !== idx));
   const limpar = () => { setFile(null); setArquivoPath(null); setLinhas([]); setMeta({ numero: '', fornecedor: '', data_emissao: '' }); setData(new Date().toISOString().slice(0, 10)); };
 
-  const prontas = linhas.filter((l) => l.item_id && Number(l.quantidade) > 0);
+  const prontas = linhas.filter((l) => l.item_id && (parseNumBR(l.quantidade) || 0) > 0);
   const semItem = linhas.filter((l) => l.quantidade && !l.item_id).length;
-  const totalValor = linhas.reduce((s, l) => s + (Number(l.quantidade) > 0 && Number(l.preco) > 0 ? Number(l.quantidade) * Number(l.preco) : 0), 0);
+  const totalValor = linhas.reduce((s, l) => { const q = parseNumBR(l.quantidade) || 0; const p = parseNumBR(l.preco) || 0; return s + (q > 0 && p > 0 ? q * p : 0); }, 0);
 
   const salvar = async () => {
     if (prontas.length === 0) { toast({ title: 'Nada para lançar', description: 'Adicione itens e vincule ao catálogo.', variant: 'destructive' }); return; }
@@ -444,7 +445,7 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
       await lancarEntradaEstoque({
         obraId, userId: user!.id, data: data || new Date().toISOString().slice(0, 10), arquivoPath: path,
         numero: meta.numero || null, fornecedor: meta.fornecedor || null, dataEmissao: meta.data_emissao || null, valorTotal: null,
-        linhas: prontas.map((l) => ({ item_id: l.item_id, descricao_nf: l.descricao || undefined, quantidade: Number(l.quantidade), valor_unitario: l.preco ? Number(l.preco) : null })),
+        linhas: prontas.map((l) => ({ item_id: l.item_id, descricao_nf: l.descricao || undefined, quantidade: parseNumBR(l.quantidade) || 0, valor_unitario: parseNumBR(l.preco) })),
       });
       qc.invalidateQueries({ queryKey: ['estoque-movimentos', obraId] });
       qc.invalidateQueries({ queryKey: ['estoque-notas', obraId] });
@@ -514,10 +515,10 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
                         <SelectContent>{itens.map((i) => <SelectItem key={i.id} value={i.id} className="text-xs font-body">{itemLabel(i)}</SelectItem>)}</SelectContent>
                       </Select>
                     </TableCell>
-                    <TableCell className="text-right"><Input type="number" step="any" value={l.quantidade} onChange={(e) => setLinha(idx, { quantidade: e.target.value })} className="h-8 w-20 text-xs font-body ml-auto" placeholder="0" /></TableCell>
+                    <TableCell className="text-right"><Input type="text" inputMode="decimal" value={l.quantidade} onChange={(e) => setLinha(idx, { quantidade: e.target.value })} className="h-8 w-20 text-xs font-body ml-auto" placeholder="0" /></TableCell>
                     <TableCell className="font-body text-xs">{un || '—'}</TableCell>
-                    <TableCell className="text-right"><Input type="number" step="any" value={l.preco} onChange={(e) => setLinha(idx, { preco: e.target.value })} className="h-8 w-24 text-xs font-body ml-auto" placeholder="0,00" /></TableCell>
-                    <TableCell className="font-body text-xs text-right">{Number(l.quantidade) > 0 && Number(l.preco) > 0 ? fmtNum(Number(l.quantidade) * Number(l.preco)) : '—'}</TableCell>
+                    <TableCell className="text-right"><Input type="text" inputMode="decimal" value={l.preco} onChange={(e) => setLinha(idx, { preco: e.target.value })} className="h-8 w-24 text-xs font-body ml-auto" placeholder="0,00" /></TableCell>
+                    <TableCell className="font-body text-xs text-right">{(() => { const q = parseNumBR(l.quantidade) || 0; const p = parseNumBR(l.preco) || 0; return q > 0 && p > 0 ? fmtNum(q * p) : '—'; })()}</TableCell>
                     <TableCell className="font-body text-xs text-muted-foreground max-w-[200px] truncate">{l.descricao || '—'}</TableCell>
                     <TableCell><Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => removeLinha(idx)}><Trash2 className="h-4 w-4" /></Button></TableCell>
                   </TableRow>

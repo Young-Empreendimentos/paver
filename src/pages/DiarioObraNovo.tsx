@@ -31,6 +31,7 @@ import { EmpregadoAvatar } from '@/components/EmpregadoAvatar';
 import DxfParser from 'dxf-parser';
 import { parseDxfToSvg, DxfSvgData } from '@/lib/dxfRenderer';
 import { todayDateOnly } from '@/lib/dateOnly';
+import { parseNumBR } from '@/lib/numBR';
 
 const climaOptions = [
   { value: 'ensolarado', label: 'Ensolarado', icon: Sun },
@@ -838,13 +839,13 @@ export default function DiarioObraNovoPage() {
 
       // Movimentos de estoque lançados neste diário (entradas/saídas do dia)
       const movRows = movEstoque
-        .filter(m => m.item_id && Number(m.quantidade) > 0)
+        .filter(m => m.item_id && (parseNumBR(m.quantidade) || 0) > 0)
         .map(m => ({
           obra_id: selectedObraId,
           item_id: m.item_id,
           diario_id: diario.id,
           tipo: m.tipo,
-          quantidade: Number(m.quantidade),
+          quantidade: parseNumBR(m.quantidade) || 0,
           data,
           observacao: m.observacao.trim() || null,
           created_by: user!.id,
@@ -1218,7 +1219,7 @@ export default function DiarioObraNovoPage() {
                       <button type="button" onClick={() => updateMovEstoque(idx, { tipo: 'entrada' })} className={`px-2.5 py-1 text-xs font-body rounded ${m.tipo === 'entrada' ? 'bg-emerald-600 text-white' : 'text-muted-foreground'}`}>Entrada</button>
                       <button type="button" onClick={() => updateMovEstoque(idx, { tipo: 'saida' })} className={`px-2.5 py-1 text-xs font-body rounded ${m.tipo === 'saida' ? 'bg-amber-600 text-white' : 'text-muted-foreground'}`}>Saída</button>
                     </div>
-                    <Input type="number" inputMode="decimal" min="0" step="any" value={m.quantidade} onChange={(e) => updateMovEstoque(idx, { quantidade: e.target.value })} placeholder="Qtd" className="h-9 w-24 text-xs font-body" />
+                    <Input type="text" inputMode="decimal" value={m.quantidade} onChange={(e) => updateMovEstoque(idx, { quantidade: e.target.value })} placeholder="Qtd" className="h-9 w-24 text-xs font-body" />
                     <span className="text-xs text-muted-foreground font-body w-8">{estoqueItens.find(i => i.id === m.item_id)?.unidade || ''}</span>
                     <Input value={m.observacao} onChange={(e) => updateMovEstoque(idx, { observacao: e.target.value })} placeholder="Obs (opcional)" className="h-9 flex-1 min-w-[120px] text-xs font-body" />
                     <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive shrink-0" onClick={() => removeMovEstoque(idx)}><X className="h-4 w-4" /></Button>
