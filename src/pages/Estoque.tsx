@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Boxes, Settings2, Loader2, ArrowDownToLine, ArrowUpFromLine, ClipboardCheck,
-  Plus, Camera, ArrowLeft, AlertTriangle, CheckCircle2, Receipt, Upload, Sparkles, Trash2,
+  Plus, Camera, ArrowLeft, AlertTriangle, CheckCircle2, Receipt, Upload, Sparkles, Trash2, ChevronRight, ChevronDown,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -387,7 +387,7 @@ function InventarioTab({ obraId, obraNome, itens, saldoMap }: { obraId: string; 
 // ---------------- Adicionar entrada (manual e/ou NF/recibo em PDF) ----------------
 type NfLinha = { descricao: string; unidade: string; quantidade: string; item_id: string; preco: string };
 
-function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] }) {
+function EntradaTab({ obraId, itens, movimentos }: { obraId: string; itens: EstoqueItem[]; movimentos: EstoqueMovimento[] }) {
   const { user } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -398,6 +398,7 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
   const [meta, setMeta] = useState({ numero: '', fornecedor: '', data_emissao: '', valor_total: '' });
   const [data, setData] = useState(new Date().toISOString().slice(0, 10));
   const [linhas, setLinhas] = useState<NfLinha[]>([]);
+  const [expandedNota, setExpandedNota] = useState<string | null>(null);
 
   const { data: mapa } = useQuery({ queryKey: ['estoque-nf-mapa'], queryFn: fetchEstoqueNfMapa });
   const { data: notas = [] } = useQuery({ queryKey: ['estoque-notas', obraId], queryFn: () => fetchEstoqueNotas(obraId), enabled: !!obraId });
@@ -545,19 +546,51 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
 
       {notas.length > 0 && (
         <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm font-heading">Documentos anexados</CardTitle></CardHeader>
+          <CardHeader className="pb-2"><CardTitle className="text-sm font-heading">Documentos anexados <span className="text-xs font-body font-normal text-muted-foreground">— clique para ver os itens</span></CardTitle></CardHeader>
           <CardContent className="p-0 overflow-x-auto">
             <Table>
-              <TableHeader><TableRow><TableHead className="font-heading">Número</TableHead><TableHead className="font-heading">Fornecedor</TableHead><TableHead className="font-heading">Emissão</TableHead><TableHead className="font-heading text-right">Valor</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className="w-8"></TableHead><TableHead className="font-heading">Número</TableHead><TableHead className="font-heading">Fornecedor</TableHead><TableHead className="font-heading">Emissão</TableHead><TableHead className="font-heading text-right">Valor</TableHead></TableRow></TableHeader>
               <TableBody>
-                {notas.map((n) => (
-                  <TableRow key={n.id}>
-                    <TableCell className="font-body">{n.numero || '—'}</TableCell>
-                    <TableCell className="font-body text-xs">{n.fornecedor || '—'}</TableCell>
-                    <TableCell className="font-body">{n.data_emissao ? n.data_emissao.split('-').reverse().join('/') : '—'}</TableCell>
-                    <TableCell className="font-body text-right">{n.valor_total == null ? '—' : fmtNum(Number(n.valor_total))}</TableCell>
-                  </TableRow>
-                ))}
+                {notas.map((n) => {
+                  const itensNota = movimentos.filter((m) => m.nota_id === n.id);
+                  const aberta = expandedNota === n.id;
+                  return (
+                    <Fragment key={n.id}>
+                      <TableRow className="cursor-pointer hover:bg-muted/30" onClick={() => setExpandedNota(aberta ? null : n.id)}>
+                        <TableCell>{aberta ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}</TableCell>
+                        <TableCell className="font-body">{n.numero || '—'}</TableCell>
+                        <TableCell className="font-body text-xs">{n.fornecedor || '—'}</TableCell>
+                        <TableCell className="font-body">{n.data_emissao ? n.data_emissao.split('-').reverse().join('/') : '—'}</TableCell>
+                        <TableCell className="font-body text-right">{n.valor_total == null ? '—' : 'R$ ' + fmtNum(Number(n.valor_total))}</TableCell>
+                      </TableRow>
+                      {aberta && (
+                        <TableRow>
+                          <TableCell colSpan={5} className="bg-muted/20 p-3">
+                            {itensNota.length === 0 ? (
+                              <p className="text-xs text-muted-foreground font-body">Sem itens vinculados a esta nota.</p>
+                            ) : (
+                              <div className="space-y-1">
+                                <div className="text-xs font-heading text-muted-foreground">O que foi comprado:</div>
+                                {itensNota.map((m) => {
+                                  const it = itens.find((i) => i.id === m.item_id);
+                                  const tot = (Number(m.quantidade) || 0) * (Number(m.valor_unitario) || 0);
+                                  return (
+                                    <div key={m.id} className="flex flex-wrap items-center gap-x-3 text-xs font-body">
+                                      <span className="font-medium">{it ? itemLabel(it) : 'Item'}</span>
+                                      <span>{fmtNum(m.quantidade)} {it?.unidade || ''}</span>
+                                      {m.valor_unitario != null && <span className="text-muted-foreground">× R$ {fmtNum(Number(m.valor_unitario))}</span>}
+                                      {m.valor_unitario != null && <span className="font-semibold">= R$ {fmtNum(tot)}</span>}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </TableBody>
             </Table>
           </CardContent>
@@ -632,7 +665,7 @@ export default function Estoque() {
           ) : (
             <>
               <TabsContent value="saldo" className="pt-2"><SaldoTab itens={itens} movimentos={movimentos} /></TabsContent>
-              <TabsContent value="entrada" className="pt-2"><EntradaTab obraId={obraId} itens={itens} /></TabsContent>
+              <TabsContent value="entrada" className="pt-2"><EntradaTab obraId={obraId} itens={itens} movimentos={movimentos} /></TabsContent>
               <TabsContent value="movimentos" className="pt-2"><MovimentosTab itens={itens} movimentos={movimentos} /></TabsContent>
               <TabsContent value="inventario" className="pt-2"><InventarioTab obraId={obraId} obraNome={obraAtual?.nome ?? ''} itens={itens} saldoMap={saldoMap} /></TabsContent>
             </>
