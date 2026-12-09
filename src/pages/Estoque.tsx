@@ -395,7 +395,7 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
   const [arquivoPath, setArquivoPath] = useState<string | null>(null);
   const [lendo, setLendo] = useState(false);
   const [salvando, setSalvando] = useState(false);
-  const [meta, setMeta] = useState({ numero: '', fornecedor: '', data_emissao: '' });
+  const [meta, setMeta] = useState({ numero: '', fornecedor: '', data_emissao: '', valor_total: '' });
   const [data, setData] = useState(new Date().toISOString().slice(0, 10));
   const [linhas, setLinhas] = useState<NfLinha[]>([]);
 
@@ -418,7 +418,7 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
       const path = arquivoPath ?? (await uploadNfPdf(obraId, file));
       setArquivoPath(path);
       const ex = await extrairNf(path);
-      if (ex.numero || ex.fornecedor || ex.data_emissao) setMeta({ numero: ex.numero ?? '', fornecedor: ex.fornecedor ?? '', data_emissao: ex.data_emissao ?? '' });
+      if (ex.numero || ex.fornecedor || ex.data_emissao || ex.valor_total != null) setMeta({ numero: ex.numero ?? '', fornecedor: ex.fornecedor ?? '', data_emissao: ex.data_emissao ?? '', valor_total: ex.valor_total == null ? '' : String(ex.valor_total) });
       if (ex.data_emissao) setData(ex.data_emissao);
       const novas = (ex.itens ?? []).map((it) => ({ descricao: it.descricao ?? '', unidade: it.unidade ?? '', quantidade: it.quantidade == null ? '' : String(it.quantidade), item_id: autoItem(it.descricao ?? ''), preco: it.valor_unitario == null ? '' : String(it.valor_unitario) }));
       setLinhas((prev) => [...prev, ...novas]);
@@ -430,7 +430,7 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
   const addLinha = () => setLinhas((prev) => [...prev, { descricao: '', unidade: '', quantidade: '', item_id: '', preco: '' }]);
   const setLinha = (idx: number, patch: Partial<NfLinha>) => setLinhas((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
   const removeLinha = (idx: number) => setLinhas((prev) => prev.filter((_, i) => i !== idx));
-  const limpar = () => { setFile(null); setArquivoPath(null); setLinhas([]); setMeta({ numero: '', fornecedor: '', data_emissao: '' }); setData(new Date().toISOString().slice(0, 10)); };
+  const limpar = () => { setFile(null); setArquivoPath(null); setLinhas([]); setMeta({ numero: '', fornecedor: '', data_emissao: '', valor_total: '' }); setData(new Date().toISOString().slice(0, 10)); };
 
   const prontas = linhas.filter((l) => l.item_id && (parseNumBR(l.quantidade) || 0) > 0);
   const semItem = linhas.filter((l) => l.quantidade && !l.item_id).length;
@@ -444,7 +444,8 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
       if (file && !path) path = await uploadNfPdf(obraId, file); // anexa recibo/imagem no salvar
       await lancarEntradaEstoque({
         obraId, userId: user!.id, data: data || new Date().toISOString().slice(0, 10), arquivoPath: path,
-        numero: meta.numero || null, fornecedor: meta.fornecedor || null, dataEmissao: meta.data_emissao || null, valorTotal: null,
+        numero: meta.numero || null, fornecedor: meta.fornecedor || null, dataEmissao: meta.data_emissao || null,
+        valorTotal: parseNumBR(meta.valor_total) ?? (totalValor > 0 ? totalValor : null),
         linhas: prontas.map((l) => ({ item_id: l.item_id, descricao_nf: l.descricao || undefined, quantidade: parseNumBR(l.quantidade) || 0, valor_unitario: parseNumBR(l.preco) })),
       });
       qc.invalidateQueries({ queryKey: ['estoque-movimentos', obraId] });
@@ -479,6 +480,7 @@ function EntradaTab({ obraId, itens }: { obraId: string; itens: EstoqueItem[] })
             <div><label className="text-xs text-muted-foreground font-body block mb-1">Nº documento</label><Input value={meta.numero} onChange={(e) => setMeta({ ...meta, numero: e.target.value })} className="h-9 font-body" placeholder="opcional" /></div>
             <div className="sm:col-span-2"><label className="text-xs text-muted-foreground font-body block mb-1">Fornecedor</label><Input value={meta.fornecedor} onChange={(e) => setMeta({ ...meta, fornecedor: e.target.value })} className="h-9 font-body" placeholder="opcional" /></div>
             <div><label className="text-xs text-muted-foreground font-body block mb-1">Emissão</label><Input type="date" value={meta.data_emissao} onChange={(e) => setMeta({ ...meta, data_emissao: e.target.value })} className="h-9 font-body" /></div>
+            <div><label className="text-xs text-muted-foreground font-body block mb-1">Valor total (R$)</label><Input type="text" inputMode="decimal" value={meta.valor_total} onChange={(e) => setMeta({ ...meta, valor_total: e.target.value })} className="h-9 font-body" placeholder="opcional" /></div>
           </div>
         </CardContent>
       </Card>
