@@ -1,4 +1,4 @@
-import { LayoutDashboard, FileBarChart, Users, LogOut, Camera, BarChart3, GitBranch, ClipboardList, FolderTree, Building2, Calendar, Activity, HardHat, ShieldCheck, Boxes } from "lucide-react";
+import { LayoutDashboard, FileBarChart, Users, LogOut, Camera, BarChart3, GitBranch, ClipboardList, FolderTree, Building2, Calendar, Activity, HardHat, ShieldCheck, Boxes, Scale } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useAuth } from "@/contexts/AuthContext";
 import {
@@ -24,6 +24,7 @@ const mainItems = [
   { title: "Empreiteiros", url: "/empreiteiros", icon: HardHat },
   { title: "Controle de SST", url: "/sst", icon: ShieldCheck },
   { title: "Controle de Estoque", url: "/estoque", icon: Boxes },
+  { title: "Avanço por Custo", url: "/avanco-custo", icon: Scale },
   { title: "Relatórios", url: "/relatorios", icon: FileBarChart },
   { title: "Rel. Fotográfico", url: "/relatorio-fotografico", icon: Camera },
   { title: "Linha de Balanço", url: "/linha-balanco", icon: BarChart3 },

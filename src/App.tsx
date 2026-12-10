@@ -37,6 +37,7 @@ const Empreiteiros = lazyWithReload(() => import('./pages/Empreiteiros'));
 const Sst = lazyWithReload(() => import('./pages/Sst'));
 const SstConfig = lazyWithReload(() => import('./pages/SstConfig'));
 const Estoque = lazyWithReload(() => import('./pages/Estoque'));
+const AvancoCusto = lazyWithReload(() => import('./pages/AvancoCusto'));
 const EstoqueConfig = lazyWithReload(() => import('./pages/EstoqueConfig'));
 const Usuarios = lazyWithReload(() => import('./pages/Usuarios'));
 const Login = lazyWithReload(() => import('./pages/Login'));
@@ -91,6 +92,7 @@ const App = () => (
                 <Route path="/sst" element={<Sst />} />
                 <Route path="/sst/config" element={<SstConfig />} />
                 <Route path="/estoque" element={<Estoque />} />
+                <Route path="/avanco-custo" element={<AvancoCusto />} />
                 <Route path="/estoque/config" element={<EstoqueConfig />} />
                 <Route
                   path="/admin/obras"

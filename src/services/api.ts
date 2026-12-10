@@ -94,6 +94,28 @@ export async function fetchObras() {
   return data as Obra[];
 }
 
+// === AVANÇO PONDERADO PELO CUSTO (tela nova, read-only) ===
+export interface AvancoCustoItem {
+  eap_item_id: string;
+  codigo: string | null;
+  descricao: string | null;
+  lote: string | null;
+  pacote: string | null;
+  unidade: string | null;
+  quantidade: number | null;
+  custo_orcado: number | null;   // preço orçado do item (do orçamento Sienge, já no banco)
+  avanco_pct: number | null;     // último avanço lançado no diário (0–100)
+}
+
+/** Itens COM tag da obra, com custo orçado + avanço atual. Base do % ponderado pelo custo. */
+export async function fetchAvancoCusto(obraId: string): Promise<AvancoCustoItem[]> {
+  const { data, error } = await (supabase as any)
+    .schema('paver')
+    .rpc('paver_avanco_custo', { p_obra: obraId });
+  if (error) throw error;
+  return (data || []) as AvancoCustoItem[];
+}
+
 export async function fetchObra(id: string) {
   const { data, error } = await paverDb
     .from('paver_obras')
