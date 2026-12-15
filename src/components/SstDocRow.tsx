@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Upload, FileText, Loader2, MessageSquarePlus, MessageSquareText, ExternalLink } from 'lucide-react';
+import { Upload, FileText, Loader2, MessageSquarePlus, MessageSquareText, ExternalLink, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
@@ -18,11 +18,12 @@ interface SstDocRowProps {
   onStatus: (valor: SstStatusValor) => void;
   onUpload: (file: File) => void;
   onOpenFile: (path: string) => void;
+  onRemoveFile?: (path: string | null) => void;
   onObservacao: (texto: string) => void;
 }
 
 export function SstDocRow({
-  doc, status, busy, showFreq, onStatus, onUpload, onOpenFile, onObservacao,
+  doc, status, busy, showFreq, onStatus, onUpload, onOpenFile, onRemoveFile, onObservacao,
 }: SstDocRowProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const valor: SstStatusValor = status?.status ?? 'pendente';
@@ -41,14 +42,31 @@ export function SstDocRow({
           {!doc.obrigatorio && <Badge variant="secondary" className="text-[10px] font-body">opcional</Badge>}
         </div>
         {status?.arquivo_nome && (
-          <button
-            type="button"
-            onClick={() => status.arquivo_path && onOpenFile(status.arquivo_path)}
-            className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground font-body hover:underline max-w-full"
-          >
-            <FileText className="h-3 w-3 shrink-0" />
-            <span className="truncate">{status.arquivo_nome}</span>
-          </button>
+          <div className="mt-0.5 flex items-center gap-1 max-w-full">
+            <button
+              type="button"
+              onClick={() => status.arquivo_path && onOpenFile(status.arquivo_path)}
+              className="flex items-center gap-1 text-[11px] text-muted-foreground font-body hover:underline min-w-0"
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span className="truncate">{status.arquivo_nome}</span>
+            </button>
+            {onRemoveFile && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (window.confirm(`Excluir o arquivo "${status.arquivo_nome}" deste documento?`)) {
+                    onRemoveFile(status.arquivo_path ?? null);
+                  }
+                }}
+                className="shrink-0 text-muted-foreground hover:text-destructive disabled:opacity-50"
+                title="Excluir arquivo"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            )}
+          </div>
         )}
         {status?.link_url && (
           <button
