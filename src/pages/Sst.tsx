@@ -26,7 +26,7 @@ import { SstDocRow } from '@/components/SstDocRow';
 import {
   fetchSstDocumentos, fetchEmpreiteiros, fetchAllEmpregados, fetchObras, fetchEmpreiteiroObras,
   fetchSstStatusDaEmpresa, fetchSstStatusDeEmpresas, fetchEmpregadosQueTrabalharam, fetchEmpregadosQueTrabalharamGeral,
-  setSstStatus, uploadPrivateFile, getSignedUrl, EMPREITEIROS_BUCKET,
+  setSstStatus, uploadPrivateFile, getSignedUrl, removeStorageFile, EMPREITEIROS_BUCKET,
   type SstDocumento, type SstStatus, type SstStatusValor, type SstStatusKey,
   type Empreiteiro, type Empregado,
 } from '@/services/api';
@@ -104,8 +104,14 @@ function useSstActions() {
     try { window.open(await getSignedUrl(EMPREITEIROS_BUCKET, path, 300), '_blank', 'noopener'); }
     catch (e: any) { toast({ title: 'Erro ao abrir', description: e.message, variant: 'destructive' }); }
   };
+  const removeFile = (k: SstStatusKey, path: string | null) =>
+    run(k, async () => {
+      if (path) { try { await removeStorageFile(EMPREITEIROS_BUCKET, path); } catch { /* arquivo já pode não existir no storage */ } }
+      await setSstStatus(k, { arquivo_path: null, arquivo_nome: null }, user!.id);
+      toast({ title: 'Arquivo removido' });
+    });
 
-  return { busyKey, setStatus, setObs, upload, openFile };
+  return { busyKey, setStatus, setObs, upload, openFile, removeFile };
 }
 type SstActions = ReturnType<typeof useSstActions>;
 
@@ -174,6 +180,7 @@ function DocList({
             onStatus={(v) => actions.setStatus(k, v)}
             onUpload={(f) => actions.upload(k, f)}
             onOpenFile={actions.openFile}
+            onRemoveFile={(p) => actions.removeFile(k, p)}
             onObservacao={(t) => actions.setObs(k, t)}
           />
         );
