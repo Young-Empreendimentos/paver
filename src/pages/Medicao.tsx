@@ -409,8 +409,8 @@ export default function Medicao() {
   // raio dos pontos ~constante em px na tela (contra-escala o zoom e o tamanho do viewport)
   const ptRadius =
     fittedViewport && fittedViewport.width
-      ? (2.5 * 100) / fittedViewport.width / Math.max(zoom, 0.01)
-      : 0.4;
+      ? (1.6 * 100) / fittedViewport.width / Math.max(zoom, 0.01)
+      : 0.25;
 
   return (
     <div className="space-y-4">
@@ -750,7 +750,7 @@ export default function Medicao() {
                           points={pointsStr(pts)}
                           fill="none"
                           stroke={cor}
-                          strokeWidth={1.2}
+                          strokeWidth={0.6}
                           vectorEffect="non-scaling-stroke"
                         />
                       );
@@ -771,8 +771,8 @@ export default function Medicao() {
                         points={pointsStr(pontos)}
                         fill="none"
                         stroke={statusCor(statusSel)}
-                        strokeWidth={1.4}
-                        strokeDasharray="1 1"
+                        strokeWidth={0.7}
+                        strokeDasharray="0.6 0.6"
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
@@ -787,7 +787,7 @@ export default function Medicao() {
                         r={ptRadius * 2.2}
                         fill="none"
                         stroke={statusCor(statusSel)}
-                        strokeWidth={1}
+                        strokeWidth={0.6}
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
