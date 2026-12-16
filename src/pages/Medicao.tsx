@@ -218,21 +218,7 @@ export default function Medicao() {
     setPan({ x: 0, y: 0 });
   };
 
-  // clique = adiciona ponto ao traço (coordenadas em % do viewport ajustado)
-  const handleSvgClick = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      if (isPanning) return;
-      const target = fittedRef.current;
-      if (!target) return;
-      const rect = target.getBoundingClientRect();
-      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
-        return;
-      const x = ((e.clientX - rect.left) / rect.width) * 100;
-      const y = ((e.clientY - rect.top) / rect.height) * 100;
-      setPontos(prev => [...prev, { x, y }]);
-    },
-    [isPanning],
-  );
+  // (handleSvgClick é definido mais abaixo, após salvarTraco)
 
   // ------- geometria / medida -------
   const viewBox = dxfData?.viewBox;
@@ -289,9 +275,9 @@ export default function Medicao() {
   );
 
   // ------- salvar / excluir -------
-  const finalizarTraco = async () => {
-    const minPts = tipoAtual === 'area' ? 3 : 2;
-    if (pontos.length < minPts) {
+  const salvarTraco = async (pts: { x: number; y: number }[], tipo: 'linha' | 'area') => {
+    const minPts = tipo === 'area' ? 3 : 2;
+    if (pts.length < minPts) {
       toast({
         title: 'Traço incompleto',
         description: `Marque pelo menos ${minPts} pontos.`,
@@ -301,23 +287,49 @@ export default function Medicao() {
     }
     if (!obraId) return;
     try {
-      const pontosDxf = pontos.map(pctParaDxf);
+      const pontosDxf = pts.map(pctParaDxf);
       await createMedicao({
         obra_id: obraId,
         planta_id: plantaId,
         sistema,
         status: statusSel,
-        tipo: tipoAtual,
+        tipo,
         pontos: pontosDxf,
-        comprimento: medirDxf(pontosDxf, tipoAtual),
+        comprimento: medirDxf(pontosDxf, tipo),
         created_by: user?.id ?? null,
       });
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
       setPontos([]);
-      toast({ title: 'Traço salvo' });
+      toast({ title: tipo === 'area' ? 'Área pintada' : 'Traço salvo' });
     } catch (err: any) {
       toast({ title: 'Erro ao salvar', description: err.message, variant: 'destructive' });
     }
+  };
+
+  // botão "Salvar traço": salva aberto (linha) ou, se for serviço de área, como área
+  const finalizarTraco = () => salvarTraco(pontos, tipoAtual);
+
+  // distância ao 1º ponto pra detectar fechamento (em % do viewport)
+  const CLOSE_THRESH = 2.5;
+
+  // clique na planta: adiciona ponto; se clicar perto do 1º ponto (com 3+), fecha e pinta
+  const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (isPanning) return;
+    const target = fittedRef.current;
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
+      return;
+    const x = ((e.clientX - rect.left) / rect.width) * 100;
+    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    if (pontos.length >= 3) {
+      const d = Math.hypot(x - pontos[0].x, y - pontos[0].y);
+      if (d < CLOSE_THRESH) {
+        salvarTraco(pontos, 'area'); // fechou o contorno → pinta a área
+        return;
+      }
+    }
+    setPontos(prev => [...prev, { x, y }]);
   };
 
   const excluir = async (id: string) => {
@@ -531,10 +543,13 @@ export default function Medicao() {
             {pontos.length > 0 ? (
               <span>
                 {pontos.length} ponto(s) · <strong>{fmt(medidaAtual)} {unidade}</strong>
+                {pontos.length >= 3 && (
+                  <span className="text-muted-foreground"> · clique no 1º ponto (círculo) para fechar e pintar</span>
+                )}
               </span>
             ) : (
               <span className="text-muted-foreground">
-                Clique na planta para marcar · Alt+arrastar para mover
+                Clique para marcar · feche no 1º ponto para pintar a área · Alt+arrastar p/ mover
               </span>
             )}
           </div>
@@ -742,30 +757,40 @@ export default function Medicao() {
                     })}
 
                     {/* traço em andamento */}
-                    {pontos.length > 0 &&
-                      (tipoAtual === 'area' && pontos.length >= 3 ? (
-                        <polygon
-                          points={pointsStr(pontos)}
-                          fill={statusCor(statusSel)}
-                          fillOpacity={0.3}
-                          stroke={statusCor(statusSel)}
-                          strokeWidth={0.5}
-                          strokeDasharray="1 1"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      ) : (
-                        <polyline
-                          points={pointsStr(pontos)}
-                          fill="none"
-                          stroke={statusCor(statusSel)}
-                          strokeWidth={1.4}
-                          strokeDasharray="1 1"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      ))}
+                    {/* prévia da área (aparece quando há 3+ pontos — mostra o que vai pintar ao fechar) */}
+                    {pontos.length >= 3 && (
+                      <polygon
+                        points={pointsStr(pontos)}
+                        fill={statusCor(statusSel)}
+                        fillOpacity={0.25}
+                        stroke="none"
+                      />
+                    )}
+                    {pontos.length > 0 && (
+                      <polyline
+                        points={pointsStr(pontos)}
+                        fill="none"
+                        stroke={statusCor(statusSel)}
+                        strokeWidth={1.4}
+                        strokeDasharray="1 1"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
                     {pontos.map((p, i) => (
                       <circle key={i} cx={p.x} cy={p.y} r={ptRadius} fill={statusCor(statusSel)} />
                     ))}
+                    {/* 1º ponto destacado como alvo pra fechar o contorno */}
+                    {pontos.length >= 3 && (
+                      <circle
+                        cx={pontos[0].x}
+                        cy={pontos[0].y}
+                        r={ptRadius * 2.2}
+                        fill="none"
+                        stroke={statusCor(statusSel)}
+                        strokeWidth={1}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
                   </svg>
                 </div>
               )}
