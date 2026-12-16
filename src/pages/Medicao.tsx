@@ -1,0 +1,688 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import DxfParser from 'dxf-parser';
+import { Loader2, ZoomIn, ZoomOut, RotateCcw, Trash2, Undo2, Check, X, Ruler } from 'lucide-react';
+import { parseDxfToSvg, DxfSvgData } from '@/lib/dxfRenderer';
+import {
+  fetchObras,
+  fetchPlantas,
+  fetchMedicoes,
+  createMedicao,
+  deleteMedicao,
+  updateMedicaoStatus,
+  Medicao,
+  MedicaoSistema,
+  MedicaoStatus,
+  MedicaoPonto,
+} from '@/services/api';
+import { useAuth } from '@/contexts/AuthContext';
+import { useToast } from '@/hooks/use-toast';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Slider } from '@/components/ui/slider';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+
+// ------- catálogos -------
+const SISTEMAS: { id: MedicaoSistema; nome: string; tipo: 'linha' | 'area' }[] = [
+  { id: 'agua', nome: 'Água', tipo: 'linha' },
+  { id: 'cloacal', nome: 'Cloacal (esgoto)', tipo: 'linha' },
+  { id: 'pluvial', nome: 'Pluvial (chuva)', tipo: 'linha' },
+  { id: 'meio_fio', nome: 'Meio-fio', tipo: 'linha' },
+  { id: 'pavimentacao', nome: 'Pavimentação (paver)', tipo: 'area' },
+];
+
+const STATUS: { id: MedicaoStatus; nome: string; cor: string }[] = [
+  { id: 'feito_pago', nome: 'Feito e pago', cor: '#15803d' },
+  { id: 'feito_medir', nome: 'Feito, falta medir', cor: '#4ade80' },
+  { id: 'pendente', nome: 'Pendente', cor: '#eab308' },
+  { id: 'nao_fazer', nome: 'Não será feito assim', cor: '#ef4444' },
+];
+
+const statusCor = (s: MedicaoStatus) => STATUS.find(x => x.id === s)?.cor || '#888';
+const statusNome = (s: MedicaoStatus) => STATUS.find(x => x.id === s)?.nome || s;
+
+const escalaKey = (plantaId: string) => `paver_medicao_escala_${plantaId}`;
+
+export default function Medicao() {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const [obraId, setObraId] = useState<string>('');
+  const [sistema, setSistema] = useState<MedicaoSistema>('agua');
+  const [statusSel, setStatusSel] = useState<MedicaoStatus>('feito_pago');
+
+  // DXF
+  const [dxfData, setDxfData] = useState<DxfSvgData | null>(null);
+  const [loadingDxf, setLoadingDxf] = useState(false);
+  const [dxfError, setDxfError] = useState<string | null>(null);
+
+  // view
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const [panStart, setPanStart] = useState({ x: 0, y: 0 });
+  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+  const svgContainerRef = useRef<HTMLDivElement>(null);
+  const fittedRef = useRef<HTMLDivElement>(null);
+
+  // desenho em andamento (em % 0-100 do viewport ajustado)
+  const [pontos, setPontos] = useState<{ x: number; y: number }[]>([]);
+  const [escala, setEscala] = useState<number>(1); // metros por unidade do DXF
+
+  const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
+
+  // ------- dados -------
+  const { data: obras = [] } = useQuery({ queryKey: ['obras'], queryFn: fetchObras });
+
+  const { data: plantas = [] } = useQuery({
+    queryKey: ['plantas', obraId],
+    queryFn: () => fetchPlantas(obraId),
+    enabled: !!obraId,
+  });
+  const planta = plantas[0]; // usa o DXF do projeto da obra
+
+  const { data: medicoes = [] } = useQuery({
+    queryKey: ['medicoes', obraId, sistema],
+    queryFn: () => fetchMedicoes(obraId, sistema),
+    enabled: !!obraId,
+  });
+
+  // seleciona a 1a obra automaticamente
+  useEffect(() => {
+    if (!obraId && obras.length > 0) setObraId(obras[0].id);
+  }, [obras, obraId]);
+
+  // escala por planta (persistida no navegador)
+  useEffect(() => {
+    if (!planta) return;
+    const saved = localStorage.getItem(escalaKey(planta.id));
+    setEscala(saved ? Number(saved) || 1 : 1);
+  }, [planta?.id]);
+
+  const salvarEscala = (v: number) => {
+    setEscala(v);
+    if (planta && v > 0) localStorage.setItem(escalaKey(planta.id), String(v));
+  };
+
+  // ------- carregar + parsear DXF -------
+  useEffect(() => {
+    let cancelled = false;
+    if (!planta?.imagem_url) {
+      setDxfData(null);
+      return;
+    }
+    async function loadDxf() {
+      setLoadingDxf(true);
+      setDxfError(null);
+      try {
+        const response = await fetch(planta!.imagem_url);
+        const text = await response.text();
+        const parser = new DxfParser();
+        const dxf = parser.parseSync(text);
+        if (!dxf) throw new Error('Falha ao interpretar o arquivo DXF');
+        const svgData = parseDxfToSvg(dxf);
+        if (!cancelled) setDxfData(svgData);
+      } catch (err: any) {
+        if (!cancelled) setDxfError(err.message || 'Erro ao carregar DXF');
+      } finally {
+        if (!cancelled) setLoadingDxf(false);
+      }
+    }
+    loadDxf();
+    return () => {
+      cancelled = true;
+    };
+  }, [planta?.imagem_url]);
+
+  // tamanho do container
+  useEffect(() => {
+    const node = svgContainerRef.current;
+    if (!node) return;
+    const update = () => setContainerSize({ width: node.clientWidth, height: node.clientHeight });
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [dxfData]);
+
+  // limpa desenho ao trocar sistema/obra
+  useEffect(() => {
+    setPontos([]);
+  }, [sistema, obraId]);
+
+  // ------- pan / zoom -------
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      if (e.button === 1 || e.button === 2 || e.altKey) {
+        e.preventDefault();
+        setIsPanning(true);
+        setPanStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+      }
+    },
+    [pan],
+  );
+  const handleMouseMove = useCallback(
+    (e: React.MouseEvent) => {
+      if (isPanning) setPan({ x: e.clientX - panStart.x, y: e.clientY - panStart.y });
+    },
+    [isPanning, panStart],
+  );
+  const handleMouseUp = useCallback(() => setIsPanning(false), []);
+  const handleWheel = useCallback((e: React.WheelEvent) => {
+    e.preventDefault();
+    const delta = e.deltaY > 0 ? 0.9 : 1.1;
+    setZoom(z => Math.min(10, Math.max(0.1, z * delta)));
+  }, []);
+  const resetView = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  // clique = adiciona ponto ao traço (coordenadas em % do viewport ajustado)
+  const handleSvgClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (isPanning) return;
+      const target = fittedRef.current;
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
+        return;
+      const x = ((e.clientX - rect.left) / rect.width) * 100;
+      const y = ((e.clientY - rect.top) / rect.height) * 100;
+      setPontos(prev => [...prev, { x, y }]);
+    },
+    [isPanning],
+  );
+
+  // ------- geometria / medida -------
+  const viewBox = dxfData?.viewBox;
+
+  // converte um ponto em % para coordenadas reais do DXF
+  const pctParaDxf = useCallback(
+    (p: { x: number; y: number }): MedicaoPonto => {
+      if (!viewBox) return { x: 0, y: 0 };
+      return {
+        x: viewBox.minX + (p.x / 100) * viewBox.width,
+        y: viewBox.minY + (p.y / 100) * viewBox.height,
+      };
+    },
+    [viewBox],
+  );
+
+  // comprimento (m) ou área (m²) de uma lista de pontos em coords DXF
+  const medirDxf = useCallback(
+    (pts: MedicaoPonto[], tipo: 'linha' | 'area'): number => {
+      if (pts.length < 2) return 0;
+      if (tipo === 'area') {
+        // shoelace
+        let a = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const j = (i + 1) % pts.length;
+          a += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+        }
+        return (Math.abs(a) / 2) * escala * escala;
+      }
+      let len = 0;
+      for (let i = 1; i < pts.length; i++) {
+        len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      }
+      return len * escala;
+    },
+    [escala],
+  );
+
+  const medidaAtual = useMemo(
+    () => medirDxf(pontos.map(pctParaDxf), tipoAtual),
+    [pontos, pctParaDxf, medirDxf, tipoAtual],
+  );
+
+  // converte uma medição salva (coords DXF) de volta para % (pra desenhar)
+  const dxfParaPct = useCallback(
+    (p: MedicaoPonto) => {
+      if (!viewBox || viewBox.width === 0 || viewBox.height === 0) return { x: 0, y: 0 };
+      return {
+        x: ((p.x - viewBox.minX) / viewBox.width) * 100,
+        y: ((p.y - viewBox.minY) / viewBox.height) * 100,
+      };
+    },
+    [viewBox],
+  );
+
+  // ------- salvar / excluir -------
+  const finalizarTraco = async () => {
+    const minPts = tipoAtual === 'area' ? 3 : 2;
+    if (pontos.length < minPts) {
+      toast({
+        title: 'Traço incompleto',
+        description: `Marque pelo menos ${minPts} pontos.`,
+        variant: 'destructive',
+      });
+      return;
+    }
+    if (!planta || !obraId) return;
+    try {
+      const pontosDxf = pontos.map(pctParaDxf);
+      await createMedicao({
+        obra_id: obraId,
+        planta_id: planta.id,
+        sistema,
+        status: statusSel,
+        tipo: tipoAtual,
+        pontos: pontosDxf,
+        comprimento: medirDxf(pontosDxf, tipoAtual),
+        created_by: user?.id ?? null,
+      });
+      queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+      setPontos([]);
+      toast({ title: 'Traço salvo' });
+    } catch (err: any) {
+      toast({ title: 'Erro ao salvar', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const excluir = async (id: string) => {
+    try {
+      await deleteMedicao(id);
+      queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+      toast({ title: 'Traço removido' });
+    } catch (err: any) {
+      toast({ title: 'Erro', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const mudarStatus = async (id: string, s: MedicaoStatus) => {
+    try {
+      await updateMedicaoStatus(id, s);
+      queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+    } catch (err: any) {
+      toast({ title: 'Erro', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  // ------- totais por status -------
+  const totais = useMemo(() => {
+    const map: Record<MedicaoStatus, number> = {
+      feito_pago: 0,
+      feito_medir: 0,
+      pendente: 0,
+      nao_fazer: 0,
+    };
+    for (const m of medicoes) map[m.status] += Number(m.comprimento) || 0;
+    return map;
+  }, [medicoes]);
+
+  const unidade = tipoAtual === 'area' ? 'm²' : 'm';
+  const fmt = (n: number) =>
+    n.toLocaleString('pt-BR', { maximumFractionDigits: 1, minimumFractionDigits: 0 });
+
+  // ------- viewport ajustado (mantém proporção do DXF) -------
+  const aspectRatio = viewBox && viewBox.width > 0 && viewBox.height > 0 ? viewBox.width / viewBox.height : 1;
+  const fittedViewport = (() => {
+    const { width, height } = containerSize;
+    if (!width || !height) return null;
+    const containerRatio = width / height;
+    if (containerRatio > aspectRatio) {
+      const fittedWidth = height * aspectRatio;
+      return { width: fittedWidth, height, left: (width - fittedWidth) / 2, top: 0 };
+    }
+    const fittedHeight = width / aspectRatio;
+    return { width, height: fittedHeight, left: 0, top: (height - fittedHeight) / 2 };
+  })();
+
+  const pointsStr = (pts: { x: number; y: number }[]) =>
+    pts.map(p => `${p.x},${p.y}`).join(' ');
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-2xl font-heading font-bold">Medição (as-built visual)</h1>
+        <p className="text-sm text-muted-foreground font-body">
+          Marque na planta do projeto o que já foi executado, por sistema. Verde = feito, amarelo = pendente,
+          vermelho = não será feito assim.
+        </p>
+      </div>
+
+      {/* seletores */}
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="space-y-1">
+          <Label className="text-xs">Obra</Label>
+          <Select value={obraId} onValueChange={setObraId}>
+            <SelectTrigger className="w-56">
+              <SelectValue placeholder="Selecione a obra" />
+            </SelectTrigger>
+            <SelectContent>
+              {obras.map(o => (
+                <SelectItem key={o.id} value={o.id}>
+                  {o.nome}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-1">
+          <Label className="text-xs">Sistema</Label>
+          <Select value={sistema} onValueChange={v => setSistema(v as MedicaoSistema)}>
+            <SelectTrigger className="w-56">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SISTEMAS.map(s => (
+                <SelectItem key={s.id} value={s.id}>
+                  {s.nome}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-1">
+          <Label className="text-xs flex items-center gap-1">
+            <Ruler className="h-3 w-3" /> Escala (m por unidade do DXF)
+          </Label>
+          <Input
+            type="number"
+            step="0.001"
+            value={escala}
+            onChange={e => salvarEscala(Number(e.target.value))}
+            className="w-44"
+          />
+        </div>
+      </div>
+
+      {/* totais */}
+      <div className="flex flex-wrap gap-2">
+        {STATUS.map(s => (
+          <div
+            key={s.id}
+            className="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-body"
+          >
+            <span className="h-3 w-3 rounded-full" style={{ backgroundColor: s.cor }} />
+            <span>{s.nome}</span>
+            <span className="font-semibold">
+              {fmt(totais[s.id])} {unidade}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {/* barra de desenho */}
+      <Card>
+        <CardContent className="flex flex-wrap items-center gap-3 p-3">
+          <div className="flex items-center gap-2">
+            <Label className="text-xs">Marcar como</Label>
+            <Select value={statusSel} onValueChange={v => setStatusSel(v as MedicaoStatus)}>
+              <SelectTrigger className="w-48">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUS.map(s => (
+                  <SelectItem key={s.id} value={s.id}>
+                    {s.nome}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="text-sm font-body">
+            {pontos.length > 0 ? (
+              <span>
+                {pontos.length} ponto(s) · <strong>{fmt(medidaAtual)} {unidade}</strong>
+              </span>
+            ) : (
+              <span className="text-muted-foreground">
+                Clique na planta para marcar · Alt+arrastar para mover
+              </span>
+            )}
+          </div>
+
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPontos(p => p.slice(0, -1))}
+              disabled={pontos.length === 0}
+            >
+              <Undo2 className="mr-1 h-3.5 w-3.5" /> Desfazer ponto
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setPontos([])} disabled={pontos.length === 0}>
+              <X className="mr-1 h-3.5 w-3.5" /> Cancelar
+            </Button>
+            <Button size="sm" onClick={finalizarTraco} disabled={pontos.length < (tipoAtual === 'area' ? 3 : 2)}>
+              <Check className="mr-1 h-3.5 w-3.5" /> Salvar traço
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* zoom */}
+      <div className="flex items-center gap-2">
+        <Button variant="outline" size="icon" onClick={() => setZoom(z => Math.max(0.1, z / 1.25))}>
+          <ZoomOut className="h-4 w-4" />
+        </Button>
+        <Slider
+          className="w-28"
+          min={10}
+          max={500}
+          step={10}
+          value={[zoom * 100]}
+          onValueChange={([v]) => setZoom(v / 100)}
+        />
+        <Button variant="outline" size="icon" onClick={() => setZoom(z => Math.min(10, z * 1.25))}>
+          <ZoomIn className="h-4 w-4" />
+        </Button>
+        <span className="w-12 text-center text-xs font-body text-muted-foreground">
+          {Math.round(zoom * 100)}%
+        </span>
+        {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
+          <Button variant="ghost" size="icon" onClick={resetView}>
+            <RotateCcw className="h-4 w-4" />
+          </Button>
+        )}
+      </div>
+
+      {/* canvas */}
+      {!obraId ? (
+        <p className="text-sm text-muted-foreground">Selecione uma obra.</p>
+      ) : loadingDxf ? (
+        <div className="flex flex-col items-center justify-center gap-3 py-12">
+          <Loader2 className="h-8 w-8 animate-spin text-accent" />
+          <p className="text-sm font-body text-muted-foreground">Carregando planta DXF...</p>
+        </div>
+      ) : dxfError || !dxfData ? (
+        <p className="py-8 text-center text-sm text-destructive font-body">
+          {dxfError || 'Esta obra não tem planta DXF cadastrada.'}
+        </p>
+      ) : (
+        <div
+          ref={svgContainerRef}
+          className="relative overflow-hidden rounded-lg border border-border bg-muted/20"
+          style={{ height: '70vh', minHeight: '420px' }}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
+          onWheel={handleWheel}
+          onContextMenu={e => e.preventDefault()}
+        >
+          <div
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transformOrigin: 'center center',
+              width: '100%',
+              height: '100%',
+              position: 'relative',
+            }}
+          >
+            <div
+              className={`relative h-full w-full ${isPanning ? 'cursor-grabbing' : 'cursor-crosshair'}`}
+              onClick={handleSvgClick}
+            >
+              {fittedViewport && viewBox && (
+                <div
+                  ref={fittedRef}
+                  className="absolute overflow-hidden"
+                  style={{
+                    left: fittedViewport.left,
+                    top: fittedViewport.top,
+                    width: fittedViewport.width,
+                    height: fittedViewport.height,
+                  }}
+                >
+                  {/* DXF base */}
+                  <svg
+                    viewBox={`${viewBox.minX} ${viewBox.minY} ${viewBox.width} ${viewBox.height}`}
+                    className="block h-full w-full"
+                    preserveAspectRatio="none"
+                  >
+                    {Array.from(dxfData.pathsByLayer.entries()).map(([layerName, paths]) => (
+                      <g key={layerName}>
+                        {paths.map((d, i) => (
+                          <path
+                            key={i}
+                            d={d}
+                            fill="none"
+                            stroke="#b4b4b4"
+                            strokeWidth={0.5}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        ))}
+                      </g>
+                    ))}
+                  </svg>
+
+                  {/* overlay das medições (em %, 0-100) */}
+                  <svg
+                    viewBox="0 0 100 100"
+                    className="pointer-events-none absolute inset-0 block h-full w-full"
+                    preserveAspectRatio="none"
+                  >
+                    {medicoes.map(m => {
+                      const pts = (m.pontos || []).map(dxfParaPct);
+                      if (pts.length < 2) return null;
+                      const cor = statusCor(m.status);
+                      if (m.tipo === 'area') {
+                        return (
+                          <polygon
+                            key={m.id}
+                            points={pointsStr(pts)}
+                            fill={cor}
+                            fillOpacity={0.35}
+                            stroke={cor}
+                            strokeWidth={0.4}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        );
+                      }
+                      return (
+                        <polyline
+                          key={m.id}
+                          points={pointsStr(pts)}
+                          fill="none"
+                          stroke={cor}
+                          strokeWidth={1.2}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      );
+                    })}
+
+                    {/* traço em andamento */}
+                    {pontos.length > 0 &&
+                      (tipoAtual === 'area' && pontos.length >= 3 ? (
+                        <polygon
+                          points={pointsStr(pontos)}
+                          fill={statusCor(statusSel)}
+                          fillOpacity={0.3}
+                          stroke={statusCor(statusSel)}
+                          strokeWidth={0.5}
+                          strokeDasharray="1 1"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      ) : (
+                        <polyline
+                          points={pointsStr(pontos)}
+                          fill="none"
+                          stroke={statusCor(statusSel)}
+                          strokeWidth={1.4}
+                          strokeDasharray="1 1"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      ))}
+                    {pontos.map((p, i) => (
+                      <circle
+                        key={i}
+                        cx={p.x}
+                        cy={p.y}
+                        r={0.7}
+                        fill={statusCor(statusSel)}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
+                  </svg>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* lista de traços */}
+      {medicoes.length > 0 && (
+        <Card>
+          <CardContent className="p-3">
+            <p className="mb-2 text-sm font-heading font-semibold">
+              Traços deste sistema ({medicoes.length})
+            </p>
+            <ScrollArea className="max-h-64">
+              <div className="space-y-1 pr-2">
+                {medicoes.map((m, idx) => (
+                  <div
+                    key={m.id}
+                    className="flex items-center gap-2 rounded px-2 py-1 text-xs hover:bg-muted/50"
+                  >
+                    <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: statusCor(m.status) }} />
+                    <span className="w-6 text-muted-foreground">#{idx + 1}</span>
+                    <span className="w-24 font-semibold">
+                      {fmt(Number(m.comprimento) || 0)} {m.tipo === 'area' ? 'm²' : 'm'}
+                    </span>
+                    <Select value={m.status} onValueChange={v => mudarStatus(m.id, v as MedicaoStatus)}>
+                      <SelectTrigger className="h-7 w-44 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {STATUS.map(s => (
+                          <SelectItem key={s.id} value={s.id} className="text-xs">
+                            {statusNome(s.id)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="ml-auto h-7 w-7 text-destructive"
+                      onClick={() => excluir(m.id)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </ScrollArea>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}

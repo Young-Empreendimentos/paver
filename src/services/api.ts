@@ -507,6 +507,48 @@ export async function deleteFotoLocalizada(id: string) {
   if (error) throw error;
 }
 
+// ======================= Medições visuais (as-built por sistema) =======================
+export type MedicaoSistema = 'agua' | 'cloacal' | 'pluvial' | 'meio_fio' | 'pavimentacao';
+export type MedicaoStatus = 'feito_pago' | 'feito_medir' | 'pendente' | 'nao_fazer';
+export interface MedicaoPonto { x: number; y: number; }
+export interface Medicao {
+  id: string;
+  obra_id: string;
+  planta_id: string | null;
+  sistema: MedicaoSistema;
+  status: MedicaoStatus;
+  tipo: 'linha' | 'area';
+  pontos: MedicaoPonto[];
+  comprimento: number | null;
+  descricao?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export async function fetchMedicoes(obraId: string, sistema?: MedicaoSistema) {
+  let q = paverDb.from('paver_medicoes' as any).select('*').eq('obra_id', obraId);
+  if (sistema) q = q.eq('sistema', sistema);
+  const { data, error } = await q.order('created_at', { ascending: true });
+  if (error) throw error;
+  return data as unknown as Medicao[];
+}
+
+export async function createMedicao(m: Omit<Medicao, 'id' | 'created_at'>) {
+  const { data, error } = await paverDb.from('paver_medicoes' as any).insert(m as any).select().single();
+  if (error) throw error;
+  return data as unknown as Medicao;
+}
+
+export async function updateMedicaoStatus(id: string, status: MedicaoStatus) {
+  const { error } = await paverDb.from('paver_medicoes' as any).update({ status } as any).eq('id', id);
+  if (error) throw error;
+}
+
+export async function deleteMedicao(id: string) {
+  const { error } = await paverDb.from('paver_medicoes' as any).delete().eq('id', id);
+  if (error) throw error;
+}
+
 export async function uploadFile(bucket: string, path: string, file: File) {
   const { data, error } = await supabase.storage.from(bucket).upload(path, file, {
     cacheControl: '3600',
