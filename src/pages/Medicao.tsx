@@ -10,6 +10,9 @@ import {
   createMedicao,
   deleteMedicao,
   updateMedicaoStatus,
+  fetchMedicaoPlantas,
+  upsertMedicaoPlanta,
+  uploadFile,
   Medicao,
   MedicaoSistema,
   MedicaoStatus,
@@ -54,9 +57,10 @@ const statusNome = (s: MedicaoStatus) => STATUS.find(x => x.id === s)?.nome || s
 const escalaKey = (plantaId: string) => `paver_medicao_escala_${plantaId}`;
 
 export default function Medicao() {
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const isAdmin = hasRole('admin');
 
   const [obraId, setObraId] = useState<string>('');
   const [sistema, setSistema] = useState<MedicaoSistema>('agua');
@@ -81,6 +85,7 @@ export default function Medicao() {
   // desenho em andamento (em % 0-100 do viewport ajustado)
   const [pontos, setPontos] = useState<{ x: number; y: number }[]>([]);
   const [escala, setEscala] = useState<number>(1); // metros por unidade do DXF
+  const [uploadingDxf, setUploadingDxf] = useState(false);
 
   const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
 
@@ -92,7 +97,17 @@ export default function Medicao() {
     queryFn: () => fetchPlantas(obraId),
     enabled: !!obraId,
   });
-  const planta = plantas[0]; // usa o DXF do projeto da obra
+  const planta = plantas[0]; // planta geral (fallback)
+
+  const { data: medicaoPlantas = [] } = useQuery({
+    queryKey: ['medicao-plantas', obraId],
+    queryFn: () => fetchMedicaoPlantas(obraId),
+    enabled: !!obraId,
+  });
+  const medicaoPlanta = medicaoPlantas.find(p => p.sistema === sistema);
+  // DXF do serviço (se houver), senão a planta geral da obra
+  const dxfUrl = medicaoPlanta?.imagem_url || planta?.imagem_url || '';
+  const plantaId = planta?.id || null;
 
   const { data: medicoes = [] } = useQuery({
     queryKey: ['medicoes', obraId, sistema],
@@ -105,16 +120,16 @@ export default function Medicao() {
     if (!obraId && obras.length > 0) setObraId(obras[0].id);
   }, [obras, obraId]);
 
-  // escala por planta (persistida no navegador)
+  // escala por obra (persistida no navegador) — mesma origem de DXF p/ todos os serviços
   useEffect(() => {
-    if (!planta) return;
-    const saved = localStorage.getItem(escalaKey(planta.id));
+    if (!obraId) return;
+    const saved = localStorage.getItem(escalaKey(obraId));
     setEscala(saved ? Number(saved) || 1 : 1);
-  }, [planta?.id]);
+  }, [obraId]);
 
   const salvarEscala = (v: number) => {
     setEscala(v);
-    if (planta && v > 0) localStorage.setItem(escalaKey(planta.id), String(v));
+    if (obraId && v > 0) localStorage.setItem(escalaKey(obraId), String(v));
   };
 
   const visibleLayerNames = useMemo(
@@ -129,7 +144,7 @@ export default function Medicao() {
   // ------- carregar + parsear DXF -------
   useEffect(() => {
     let cancelled = false;
-    if (!planta?.imagem_url) {
+    if (!dxfUrl) {
       setDxfData(null);
       return;
     }
@@ -137,7 +152,7 @@ export default function Medicao() {
       setLoadingDxf(true);
       setDxfError(null);
       try {
-        const response = await fetch(planta!.imagem_url);
+        const response = await fetch(dxfUrl);
         const text = await response.text();
         const parser = new DxfParser();
         const dxf = parser.parseSync(text);
@@ -157,7 +172,7 @@ export default function Medicao() {
     return () => {
       cancelled = true;
     };
-  }, [planta?.imagem_url]);
+  }, [dxfUrl]);
 
   // tamanho do container
   useEffect(() => {
@@ -284,12 +299,12 @@ export default function Medicao() {
       });
       return;
     }
-    if (!planta || !obraId) return;
+    if (!obraId) return;
     try {
       const pontosDxf = pontos.map(pctParaDxf);
       await createMedicao({
         obra_id: obraId,
-        planta_id: planta.id,
+        planta_id: plantaId,
         sistema,
         status: statusSel,
         tipo: tipoAtual,
@@ -321,6 +336,28 @@ export default function Medicao() {
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
     } catch (err: any) {
       toast({ title: 'Erro', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const handleUploadDxf = async (file: File | undefined) => {
+    if (!file || !obraId) return;
+    setUploadingDxf(true);
+    try {
+      const path = `medicao-plantas/${obraId}/${sistema}_${Date.now()}_${file.name}`;
+      const url = await uploadFile('paver-fotos', path, file);
+      await upsertMedicaoPlanta({
+        obra_id: obraId,
+        sistema,
+        nome: file.name,
+        imagem_url: url,
+        created_by: user?.id ?? null,
+      });
+      queryClient.invalidateQueries({ queryKey: ['medicao-plantas', obraId] });
+      toast({ title: 'Planta do serviço atualizada' });
+    } catch (err: any) {
+      toast({ title: 'Erro no upload', description: err.message, variant: 'destructive' });
+    } finally {
+      setUploadingDxf(false);
     }
   };
 
@@ -419,6 +456,40 @@ export default function Medicao() {
             className="w-44"
           />
         </div>
+
+        {isAdmin && (
+          <div className="space-y-1">
+            <Label className="text-xs">Planta deste serviço (DXF)</Label>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={uploadingDxf || !obraId}
+                onClick={() => document.getElementById('dxf-upload-input')?.click()}
+              >
+                {uploadingDxf ? (
+                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Layers className="mr-1 h-3.5 w-3.5" />
+                )}
+                {medicaoPlanta ? 'Trocar DXF' : 'Enviar DXF'}
+              </Button>
+              <input
+                id="dxf-upload-input"
+                type="file"
+                accept=".dxf"
+                className="hidden"
+                onChange={e => {
+                  handleUploadDxf(e.target.files?.[0]);
+                  e.currentTarget.value = '';
+                }}
+              />
+              <span className="text-[11px] text-muted-foreground">
+                {medicaoPlanta ? medicaoPlanta.nome || 'DXF próprio' : 'usando planta geral'}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* totais */}

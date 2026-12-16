@@ -549,6 +549,38 @@ export async function deleteMedicao(id: string) {
   if (error) throw error;
 }
 
+// DXF limpo por obra+sistema (mapa de medição). Fallback: planta geral da obra.
+export interface MedicaoPlanta {
+  id: string;
+  obra_id: string;
+  sistema: MedicaoSistema;
+  nome: string | null;
+  imagem_url: string;
+  created_at: string;
+}
+
+export async function fetchMedicaoPlantas(obraId: string) {
+  const { data, error } = await paverDb
+    .from('paver_medicao_plantas' as any)
+    .select('*')
+    .eq('obra_id', obraId);
+  if (error) throw error;
+  return data as unknown as MedicaoPlanta[];
+}
+
+export async function upsertMedicaoPlanta(p: {
+  obra_id: string;
+  sistema: MedicaoSistema;
+  nome: string | null;
+  imagem_url: string;
+  created_by: string | null;
+}) {
+  const { error } = await paverDb
+    .from('paver_medicao_plantas' as any)
+    .upsert(p as any, { onConflict: 'obra_id,sistema' });
+  if (error) throw error;
+}
+
 export async function uploadFile(bucket: string, path: string, file: File) {
   const { data, error } = await supabase.storage.from(bucket).upload(path, file, {
     cacheControl: '3600',
