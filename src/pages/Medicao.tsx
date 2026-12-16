@@ -54,6 +54,19 @@ const STATUS: { id: MedicaoStatus; nome: string; cor: string }[] = [
 const statusCor = (s: MedicaoStatus) => STATUS.find(x => x.id === s)?.cor || '#888';
 const statusNome = (s: MedicaoStatus) => STATUS.find(x => x.id === s)?.nome || s;
 
+// cada serviço usa um mapa-base limpo (geometria pré-processada em /public/geo)
+const KIND_OF: Record<MedicaoSistema, 'base' | 'cloacal' | 'pluvial'> = {
+  agua: 'base',
+  cloacal: 'cloacal',
+  pluvial: 'pluvial',
+  meio_fio: 'base',
+  pavimentacao: 'base',
+};
+type Geo = {
+  viewBox: { minX: number; minY: number; width: number; height: number };
+  polylines: { c: string; p: number[][] }[];
+};
+
 const escalaKey = (plantaId: string) => `paver_medicao_escala_${plantaId}`;
 
 export default function Medicao() {
@@ -89,6 +102,7 @@ export default function Medicao() {
   const [snapTarget, setSnapTarget] = useState<{ x: number; y: number } | null>(null);
   const [hoverPct, setHoverPct] = useState<{ x: number; y: number } | null>(null);
   const [snapOn, setSnapOn] = useState(true);
+  const [distInput, setDistInput] = useState('');
 
   const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
 
@@ -108,7 +122,21 @@ export default function Medicao() {
     enabled: !!obraId,
   });
   const medicaoPlanta = medicaoPlantas.find(p => p.sistema === sistema);
-  // DXF do serviço (se houver), senão a planta geral da obra
+
+  // mapa-base limpo (geometria pré-processada por serviço)
+  const kind = KIND_OF[sistema];
+  const { data: geo = null } = useQuery({
+    queryKey: ['medicao-geo', obraId, kind],
+    queryFn: async (): Promise<Geo | null> => {
+      const r = await fetch(`${import.meta.env.BASE_URL}geo/${obraId}_${kind}.json`);
+      if (!r.ok) return null;
+      return (await r.json()) as Geo;
+    },
+    enabled: !!obraId,
+    staleTime: Infinity,
+  });
+
+  // DXF do serviço (se houver), senão a planta geral da obra — só usado se não houver geo
   const dxfUrl = medicaoPlanta?.imagem_url || planta?.imagem_url || '';
   const plantaId = planta?.id || null;
 
@@ -147,6 +175,13 @@ export default function Medicao() {
   // ------- carregar + parsear DXF -------
   useEffect(() => {
     let cancelled = false;
+    if (geo) {
+      // usa a geometria limpa; não precisa do DXF
+      setDxfData(null);
+      setLayers([]);
+      setDxfError(null);
+      return;
+    }
     if (!dxfUrl) {
       setDxfData(null);
       return;
@@ -175,7 +210,7 @@ export default function Medicao() {
     return () => {
       cancelled = true;
     };
-  }, [dxfUrl]);
+  }, [dxfUrl, geo]);
 
   // tamanho do container
   useEffect(() => {
@@ -253,7 +288,7 @@ export default function Medicao() {
   // (handleSvgClick é definido mais abaixo, após salvarTraco)
 
   // ------- geometria / medida -------
-  const viewBox = dxfData?.viewBox;
+  const viewBox = geo?.viewBox ?? dxfData?.viewBox;
 
   // converte um ponto em % para coordenadas reais do DXF
   const pctParaDxf = useCallback(
@@ -306,22 +341,30 @@ export default function Medicao() {
     [viewBox],
   );
 
-  // pontos de snap = vértices do DXF (em %), pra "colar" o clique igual ao AutoCAD
+  // pontos de snap = vértices do desenho (em %), pra "colar" o clique igual ao AutoCAD
   const snapPoints = useMemo(() => {
-    if (!dxfData || !viewBox) return [] as { x: number; y: number }[];
+    if (!viewBox) return [] as { x: number; y: number }[];
     const pts: { x: number; y: number }[] = [];
-    const re = /[ML]\s*(-?[\d.]+)[,\s]+(-?[\d.]+)/g;
-    for (const paths of dxfData.pathsByLayer.values()) {
-      for (const d of paths) {
-        let m: RegExpExecArray | null;
-        re.lastIndex = 0;
-        while ((m = re.exec(d)) !== null) {
-          pts.push(dxfParaPct({ x: parseFloat(m[1]), y: parseFloat(m[2]) }));
+    if (geo) {
+      for (const pl of geo.polylines) {
+        for (const [x, y] of pl.p) pts.push(dxfParaPct({ x, y }));
+      }
+      return pts;
+    }
+    if (dxfData) {
+      const re = /[ML]\s*(-?[\d.]+)[,\s]+(-?[\d.]+)/g;
+      for (const paths of dxfData.pathsByLayer.values()) {
+        for (const d of paths) {
+          let m: RegExpExecArray | null;
+          re.lastIndex = 0;
+          while ((m = re.exec(d)) !== null) {
+            pts.push(dxfParaPct({ x: parseFloat(m[1]), y: parseFloat(m[2]) }));
+          }
         }
       }
     }
     return pts;
-  }, [dxfData, viewBox, dxfParaPct]);
+  }, [geo, dxfData, viewBox, dxfParaPct]);
 
   // ------- salvar / excluir -------
   const salvarTraco = async (pts: { x: number; y: number }[], tipo: 'linha' | 'area') => {
@@ -376,6 +419,46 @@ export default function Medicao() {
     }
     setPontos(prev => [...prev, p]);
   };
+
+  // comando estilo AutoCAD: a partir do último ponto, anda a distância digitada (em metros)
+  // na direção do cursor (com snap). Se não houver ponto ainda, o 1º clique define a origem.
+  const aplicarDistancia = () => {
+    const dMeters = parseFloat(distInput.replace(',', '.'));
+    if (!dMeters || dMeters <= 0 || escala <= 0 || pontos.length === 0) return;
+    const dir = snapTarget ?? hoverPct;
+    if (!dir) return;
+    const lastDxf = pctParaDxf(pontos[pontos.length - 1]);
+    const dirDxf = pctParaDxf(dir);
+    let vx = dirDxf.x - lastDxf.x;
+    let vy = dirDxf.y - lastDxf.y;
+    const vlen = Math.hypot(vx, vy);
+    if (vlen < 1e-9) return;
+    vx /= vlen;
+    vy /= vlen;
+    const distDxf = dMeters / escala; // metros → unidades do DXF
+    const np = dxfParaPct({ x: lastDxf.x + vx * distDxf, y: lastDxf.y + vy * distDxf });
+    setPontos(prev => [...prev, np]);
+    setDistInput('');
+  };
+
+  // atalhos de teclado (estilo AutoCAD): Esc cancela, Backspace apaga último, Enter finaliza
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (e.key === 'Escape') {
+        setPontos([]);
+        setDistInput('');
+      } else if (!typing && e.key === 'Backspace') {
+        e.preventDefault();
+        setPontos(p => p.slice(0, -1));
+      } else if (!typing && e.key === 'Enter') {
+        if (pontos.length >= (tipoAtual === 'area' ? 3 : 2)) salvarTraco(pontos, tipoAtual);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pontos, tipoAtual]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const excluir = async (id: string) => {
     try {
@@ -456,6 +539,9 @@ export default function Medicao() {
     fittedViewport && fittedViewport.width
       ? (1.6 * 100) / fittedViewport.width / Math.max(zoom, 0.01)
       : 0.25;
+  // espessura do traço da base ~constante em px (fino, não engrossa no zoom)
+  const baseSW = 0.8 / Math.max(zoom, 0.05);
+  const sw = (px: number) => px / Math.max(zoom, 0.05); // helper p/ traços da medição
 
   return (
     <div className="space-y-4">
@@ -584,17 +670,38 @@ export default function Medicao() {
             </Select>
           </div>
 
+          {/* comando de distância (estilo AutoCAD) */}
+          <div className="flex items-center gap-1">
+            <Label className="text-xs">Dist (m)</Label>
+            <Input
+              type="number"
+              step="0.1"
+              value={distInput}
+              onChange={e => setDistInput(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  aplicarDistancia();
+                }
+              }}
+              placeholder="ex: 20"
+              className="w-24"
+              disabled={pontos.length === 0}
+              title="Com um ponto marcado, aponte a direção com o mouse, digite a distância e Enter"
+            />
+          </div>
+
           <div className="text-sm font-body">
             {pontos.length > 0 ? (
               <span>
                 {pontos.length} ponto(s) · <strong>{fmt(medidaAtual)} {unidade}</strong>
                 {pontos.length >= 3 && (
-                  <span className="text-muted-foreground"> · clique no 1º ponto (círculo) para fechar e pintar</span>
+                  <span className="text-muted-foreground"> · clique no 1º ponto p/ fechar e pintar</span>
                 )}
               </span>
             ) : (
               <span className="text-muted-foreground">
-                Clique para marcar · feche no 1º ponto para pintar a área · Alt+arrastar p/ mover
+                Clique p/ marcar · Esc cancela · Backspace apaga último · Enter finaliza · Alt+arrastar move
               </span>
             )}
           </div>
@@ -674,14 +781,14 @@ export default function Medicao() {
       {/* canvas */}
       {!obraId ? (
         <p className="text-sm text-muted-foreground">Selecione uma obra.</p>
-      ) : loadingDxf ? (
+      ) : !geo && loadingDxf ? (
         <div className="flex flex-col items-center justify-center gap-3 py-12">
           <Loader2 className="h-8 w-8 animate-spin text-accent" />
-          <p className="text-sm font-body text-muted-foreground">Carregando planta DXF...</p>
+          <p className="text-sm font-body text-muted-foreground">Carregando planta...</p>
         </div>
-      ) : dxfError || !dxfData ? (
+      ) : !geo && (dxfError || !dxfData) ? (
         <p className="py-8 text-center text-sm text-destructive font-body">
-          {dxfError || 'Esta obra não tem planta DXF cadastrada.'}
+          {dxfError || 'Esta obra ainda não tem mapa para este serviço.'}
         </p>
       ) : (
         <div
@@ -760,30 +867,43 @@ export default function Medicao() {
                     height: fittedViewport.height,
                   }}
                 >
-                  {/* DXF base */}
+                  {/* base (geometria limpa, ou DXF como fallback) */}
                   <svg
                     viewBox={`${viewBox.minX} ${viewBox.minY} ${viewBox.width} ${viewBox.height}`}
                     className="block h-full w-full"
                     preserveAspectRatio="none"
                   >
-                    {Array.from(dxfData.pathsByLayer.entries()).map(([layerName, paths]) => {
-                      if (!visibleLayerNames.has(layerName)) return null;
-                      const cor = layers.find(l => l.name === layerName)?.color || '#888';
-                      return (
-                        <g key={layerName}>
-                          {paths.map((d, i) => (
-                            <path
-                              key={i}
-                              d={d}
-                              fill="none"
-                              stroke={cor}
-                              strokeWidth={0.5}
-                              vectorEffect="non-scaling-stroke"
-                            />
-                          ))}
-                        </g>
-                      );
-                    })}
+                    {geo
+                      ? geo.polylines.map((pl, i) => (
+                          <polyline
+                            key={i}
+                            points={pl.p.map(([x, y]) => `${x},${y}`).join(' ')}
+                            fill="none"
+                            stroke={pl.c}
+                            strokeWidth={baseSW}
+                            strokeLinejoin="round"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        ))
+                      : dxfData &&
+                        Array.from(dxfData.pathsByLayer.entries()).map(([layerName, paths]) => {
+                          if (!visibleLayerNames.has(layerName)) return null;
+                          const cor = layers.find(l => l.name === layerName)?.color || '#888';
+                          return (
+                            <g key={layerName}>
+                              {paths.map((d, i) => (
+                                <path
+                                  key={i}
+                                  d={d}
+                                  fill="none"
+                                  stroke={cor}
+                                  strokeWidth={baseSW}
+                                  vectorEffect="non-scaling-stroke"
+                                />
+                              ))}
+                            </g>
+                          );
+                        })}
                   </svg>
 
                   {/* overlay das medições (em %, 0-100) */}
@@ -804,7 +924,7 @@ export default function Medicao() {
                             fill={cor}
                             fillOpacity={0.35}
                             stroke={cor}
-                            strokeWidth={0.4}
+                            strokeWidth={sw(0.8)}
                             vectorEffect="non-scaling-stroke"
                           />
                         );
@@ -815,7 +935,7 @@ export default function Medicao() {
                           points={pointsStr(pts)}
                           fill="none"
                           stroke={cor}
-                          strokeWidth={0.6}
+                          strokeWidth={sw(1)}
                           vectorEffect="non-scaling-stroke"
                         />
                       );
@@ -836,8 +956,8 @@ export default function Medicao() {
                         points={pointsStr(pontos)}
                         fill="none"
                         stroke={statusCor(statusSel)}
-                        strokeWidth={0.7}
-                        strokeDasharray="0.6 0.6"
+                        strokeWidth={sw(1)}
+                        strokeDasharray={`${sw(0.9)} ${sw(0.9)}`}
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
@@ -849,8 +969,8 @@ export default function Medicao() {
                         x2={(snapTarget ?? hoverPct)!.x}
                         y2={(snapTarget ?? hoverPct)!.y}
                         stroke={statusCor(statusSel)}
-                        strokeWidth={0.5}
-                        strokeDasharray="0.5 0.5"
+                        strokeWidth={sw(0.8)}
+                        strokeDasharray={`${sw(0.7)} ${sw(0.7)}`}
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
@@ -863,7 +983,7 @@ export default function Medicao() {
                         height={ptRadius * 3.2}
                         fill="none"
                         stroke="#0ea5e9"
-                        strokeWidth={0.7}
+                        strokeWidth={sw(0.9)}
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
@@ -878,7 +998,7 @@ export default function Medicao() {
                         r={ptRadius * 2.2}
                         fill="none"
                         stroke={statusCor(statusSel)}
-                        strokeWidth={0.6}
+                        strokeWidth={sw(0.8)}
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
