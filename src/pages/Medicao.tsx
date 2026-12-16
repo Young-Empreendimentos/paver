@@ -86,6 +86,9 @@ export default function Medicao() {
   const [pontos, setPontos] = useState<{ x: number; y: number }[]>([]);
   const [escala, setEscala] = useState<number>(1); // metros por unidade do DXF
   const [uploadingDxf, setUploadingDxf] = useState(false);
+  const [snapTarget, setSnapTarget] = useState<{ x: number; y: number } | null>(null);
+  const [hoverPct, setHoverPct] = useState<{ x: number; y: number } | null>(null);
+  const [snapOn, setSnapOn] = useState(true);
 
   const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
 
@@ -201,12 +204,41 @@ export default function Medicao() {
     },
     [pan],
   );
-  const handleMouseMove = useCallback(
-    (e: React.MouseEvent) => {
-      if (isPanning) setPan({ x: e.clientX - panStart.x, y: e.clientY - panStart.y });
-    },
-    [isPanning, panStart],
-  );
+  const clientToPct = (e: React.MouseEvent) => {
+    const target = fittedRef.current;
+    if (!target) return null;
+    const rect = target.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
+      return null;
+    return { x: ((e.clientX - rect.left) / rect.width) * 100, y: ((e.clientY - rect.top) / rect.height) * 100 };
+  };
+
+  const nearestSnap = (p: { x: number; y: number }) => {
+    if (!snapOn || snapPoints.length === 0) return null;
+    const r = 1.4 / Math.max(zoom, 0.05); // raio de snap em % (~constante na tela)
+    let best: { x: number; y: number } | null = null;
+    let bd = r * r;
+    for (const s of snapPoints) {
+      const dx = s.x - p.x;
+      const dy = s.y - p.y;
+      const dd = dx * dx + dy * dy;
+      if (dd < bd) {
+        bd = dd;
+        best = s;
+      }
+    }
+    return best;
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (isPanning) {
+      setPan({ x: e.clientX - panStart.x, y: e.clientY - panStart.y });
+      return;
+    }
+    const p = clientToPct(e);
+    setHoverPct(p);
+    setSnapTarget(p ? nearestSnap(p) : null);
+  };
   const handleMouseUp = useCallback(() => setIsPanning(false), []);
   const handleWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
@@ -274,6 +306,23 @@ export default function Medicao() {
     [viewBox],
   );
 
+  // pontos de snap = vértices do DXF (em %), pra "colar" o clique igual ao AutoCAD
+  const snapPoints = useMemo(() => {
+    if (!dxfData || !viewBox) return [] as { x: number; y: number }[];
+    const pts: { x: number; y: number }[] = [];
+    const re = /[ML]\s*(-?[\d.]+)[,\s]+(-?[\d.]+)/g;
+    for (const paths of dxfData.pathsByLayer.values()) {
+      for (const d of paths) {
+        let m: RegExpExecArray | null;
+        re.lastIndex = 0;
+        while ((m = re.exec(d)) !== null) {
+          pts.push(dxfParaPct({ x: parseFloat(m[1]), y: parseFloat(m[2]) }));
+        }
+      }
+    }
+    return pts;
+  }, [dxfData, viewBox, dxfParaPct]);
+
   // ------- salvar / excluir -------
   const salvarTraco = async (pts: { x: number; y: number }[], tipo: 'linha' | 'area') => {
     const minPts = tipo === 'area' ? 3 : 2;
@@ -312,24 +361,20 @@ export default function Medicao() {
   // distância ao 1º ponto pra detectar fechamento (em % do viewport)
   const CLOSE_THRESH = 2.5;
 
-  // clique na planta: adiciona ponto; se clicar perto do 1º ponto (com 3+), fecha e pinta
+  // clique na planta: usa o vértice com snap (igual AutoCAD); fecha e pinta ao voltar no 1º ponto
   const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (isPanning) return;
-    const target = fittedRef.current;
-    if (!target) return;
-    const rect = target.getBoundingClientRect();
-    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
-      return;
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    const raw = clientToPct(e);
+    if (!raw) return;
+    const p = nearestSnap(raw) ?? raw;
     if (pontos.length >= 3) {
-      const d = Math.hypot(x - pontos[0].x, y - pontos[0].y);
+      const d = Math.hypot(p.x - pontos[0].x, p.y - pontos[0].y);
       if (d < CLOSE_THRESH) {
         salvarTraco(pontos, 'area'); // fechou o contorno → pinta a área
         return;
       }
     }
-    setPontos(prev => [...prev, { x, y }]);
+    setPontos(prev => [...prev, p]);
   };
 
   const excluir = async (id: string) => {
@@ -556,6 +601,14 @@ export default function Medicao() {
 
           <div className="ml-auto flex items-center gap-2">
             <Button
+              variant={snapOn ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setSnapOn(v => !v)}
+              title="Grudar nos vértices do desenho (igual AutoCAD)"
+            >
+              Snap {snapOn ? 'on' : 'off'}
+            </Button>
+            <Button
               variant="outline"
               size="sm"
               onClick={() => setPontos(p => p.slice(0, -1))}
@@ -565,6 +618,14 @@ export default function Medicao() {
             </Button>
             <Button variant="outline" size="sm" onClick={() => setPontos([])} disabled={pontos.length === 0}>
               <X className="mr-1 h-3.5 w-3.5" /> Cancelar
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => salvarTraco(pontos, 'area')}
+              disabled={pontos.length < 3}
+            >
+              <Check className="mr-1 h-3.5 w-3.5" /> Fechar e pintar
             </Button>
             <Button size="sm" onClick={finalizarTraco} disabled={pontos.length < (tipoAtual === 'area' ? 3 : 2)}>
               <Check className="mr-1 h-3.5 w-3.5" /> Salvar traço
@@ -630,7 +691,11 @@ export default function Medicao() {
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
+          onMouseLeave={() => {
+            handleMouseUp();
+            setSnapTarget(null);
+            setHoverPct(null);
+          }}
           onWheel={handleWheel}
           onContextMenu={e => e.preventDefault()}
         >
@@ -773,6 +838,32 @@ export default function Medicao() {
                         stroke={statusCor(statusSel)}
                         strokeWidth={0.7}
                         strokeDasharray="0.6 0.6"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                    {/* linha-guia do último ponto até o cursor (com snap) */}
+                    {pontos.length > 0 && (snapTarget ?? hoverPct) && (
+                      <line
+                        x1={pontos[pontos.length - 1].x}
+                        y1={pontos[pontos.length - 1].y}
+                        x2={(snapTarget ?? hoverPct)!.x}
+                        y2={(snapTarget ?? hoverPct)!.y}
+                        stroke={statusCor(statusSel)}
+                        strokeWidth={0.5}
+                        strokeDasharray="0.5 0.5"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                    {/* marcador de snap (quadrado azul, igual AutoCAD) */}
+                    {snapTarget && (
+                      <rect
+                        x={snapTarget.x - ptRadius * 1.6}
+                        y={snapTarget.y - ptRadius * 1.6}
+                        width={ptRadius * 3.2}
+                        height={ptRadius * 3.2}
+                        fill="none"
+                        stroke="#0ea5e9"
+                        strokeWidth={0.7}
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
