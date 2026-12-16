@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import DxfParser from 'dxf-parser';
-import { Loader2, ZoomIn, ZoomOut, RotateCcw, Trash2, Undo2, Check, X, Ruler } from 'lucide-react';
-import { parseDxfToSvg, DxfSvgData } from '@/lib/dxfRenderer';
+import { Loader2, ZoomIn, ZoomOut, RotateCcw, Trash2, Undo2, Check, X, Ruler, Layers, Eye, EyeOff } from 'lucide-react';
+import { parseDxfToSvg, DxfSvgData, DxfLayer } from '@/lib/dxfRenderer';
 import {
   fetchObras,
   fetchPlantas,
@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
 
 // ------- catálogos -------
 const SISTEMAS: { id: MedicaoSistema; nome: string; tipo: 'linha' | 'area' }[] = [
@@ -63,6 +64,8 @@ export default function Medicao() {
 
   // DXF
   const [dxfData, setDxfData] = useState<DxfSvgData | null>(null);
+  const [layers, setLayers] = useState<DxfLayer[]>([]);
+  const [showLegenda, setShowLegenda] = useState(true);
   const [loadingDxf, setLoadingDxf] = useState(false);
   const [dxfError, setDxfError] = useState<string | null>(null);
 
@@ -114,6 +117,15 @@ export default function Medicao() {
     if (planta && v > 0) localStorage.setItem(escalaKey(planta.id), String(v));
   };
 
+  const visibleLayerNames = useMemo(
+    () => new Set(layers.filter(l => l.visible).map(l => l.name)),
+    [layers],
+  );
+  const toggleLayer = (name: string) =>
+    setLayers(prev => prev.map(l => (l.name === name ? { ...l, visible: !l.visible } : l)));
+  const toggleAllLayers = (visible: boolean) =>
+    setLayers(prev => prev.map(l => ({ ...l, visible })));
+
   // ------- carregar + parsear DXF -------
   useEffect(() => {
     let cancelled = false;
@@ -131,7 +143,10 @@ export default function Medicao() {
         const dxf = parser.parseSync(text);
         if (!dxf) throw new Error('Falha ao interpretar o arquivo DXF');
         const svgData = parseDxfToSvg(dxf);
-        if (!cancelled) setDxfData(svgData);
+        if (!cancelled) {
+          setDxfData(svgData);
+          setLayers(svgData.layers);
+        }
       } catch (err: any) {
         if (!cancelled) setDxfError(err.message || 'Erro ao carregar DXF');
       } finally {
@@ -342,6 +357,12 @@ export default function Medicao() {
   const pointsStr = (pts: { x: number; y: number }[]) =>
     pts.map(p => `${p.x},${p.y}`).join(' ');
 
+  // raio dos pontos ~constante em px na tela (contra-escala o zoom e o tamanho do viewport)
+  const ptRadius =
+    fittedViewport && fittedViewport.width
+      ? (2.5 * 100) / fittedViewport.width / Math.max(zoom, 0.01)
+      : 0.4;
+
   return (
     <div className="space-y-4">
       <div>
@@ -490,6 +511,17 @@ export default function Medicao() {
             <RotateCcw className="h-4 w-4" />
           </Button>
         )}
+        {layers.length > 0 && (
+          <Button
+            variant={showLegenda ? 'default' : 'outline'}
+            size="sm"
+            className="ml-2 text-xs"
+            onClick={() => setShowLegenda(v => !v)}
+          >
+            <Layers className="mr-1 h-3.5 w-3.5" />
+            Legenda ({layers.filter(l => l.visible).length}/{layers.length})
+          </Button>
+        )}
       </div>
 
       {/* canvas */}
@@ -516,6 +548,43 @@ export default function Medicao() {
           onWheel={handleWheel}
           onContextMenu={e => e.preventDefault()}
         >
+          {/* legenda / camadas */}
+          {showLegenda && layers.length > 0 && (
+            <div className="absolute right-2 top-2 z-10 w-56 rounded-md border bg-background/95 p-2 shadow-sm backdrop-blur">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-xs font-heading font-semibold">Camadas do projeto</span>
+                <div className="flex gap-1">
+                  <Button variant="ghost" size="sm" className="h-6 px-1 text-[10px]" onClick={() => toggleAllLayers(true)}>
+                    <Eye className="mr-0.5 h-3 w-3" /> Todas
+                  </Button>
+                  <Button variant="ghost" size="sm" className="h-6 px-1 text-[10px]" onClick={() => toggleAllLayers(false)}>
+                    <EyeOff className="mr-0.5 h-3 w-3" /> Nenhuma
+                  </Button>
+                </div>
+              </div>
+              <ScrollArea className="max-h-[40vh]">
+                <div className="space-y-0.5 pr-2">
+                  {layers.map(layer => (
+                    <label
+                      key={layer.name}
+                      className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 hover:bg-muted/50"
+                    >
+                      <Checkbox
+                        checked={layer.visible}
+                        onCheckedChange={() => toggleLayer(layer.name)}
+                        className="h-3.5 w-3.5"
+                      />
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-border"
+                        style={{ backgroundColor: layer.color }}
+                      />
+                      <span className="flex-1 truncate text-[11px] font-body">{layer.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </ScrollArea>
+            </div>
+          )}
           <div
             style={{
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
@@ -546,20 +615,24 @@ export default function Medicao() {
                     className="block h-full w-full"
                     preserveAspectRatio="none"
                   >
-                    {Array.from(dxfData.pathsByLayer.entries()).map(([layerName, paths]) => (
-                      <g key={layerName}>
-                        {paths.map((d, i) => (
-                          <path
-                            key={i}
-                            d={d}
-                            fill="none"
-                            stroke="#b4b4b4"
-                            strokeWidth={0.5}
-                            vectorEffect="non-scaling-stroke"
-                          />
-                        ))}
-                      </g>
-                    ))}
+                    {Array.from(dxfData.pathsByLayer.entries()).map(([layerName, paths]) => {
+                      if (!visibleLayerNames.has(layerName)) return null;
+                      const cor = layers.find(l => l.name === layerName)?.color || '#888';
+                      return (
+                        <g key={layerName}>
+                          {paths.map((d, i) => (
+                            <path
+                              key={i}
+                              d={d}
+                              fill="none"
+                              stroke={cor}
+                              strokeWidth={0.5}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          ))}
+                        </g>
+                      );
+                    })}
                   </svg>
 
                   {/* overlay das medições (em %, 0-100) */}
@@ -620,14 +693,7 @@ export default function Medicao() {
                         />
                       ))}
                     {pontos.map((p, i) => (
-                      <circle
-                        key={i}
-                        cx={p.x}
-                        cy={p.y}
-                        r={0.7}
-                        fill={statusCor(statusSel)}
-                        vectorEffect="non-scaling-stroke"
-                      />
+                      <circle key={i} cx={p.x} cy={p.y} r={ptRadius} fill={statusCor(statusSel)} />
                     ))}
                   </svg>
                 </div>
