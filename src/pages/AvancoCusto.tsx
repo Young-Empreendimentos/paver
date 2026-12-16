@@ -78,7 +78,7 @@ export default function AvancoCusto() {
         </h1>
         <p className="text-muted-foreground font-body">
           % de obra concluída <strong>ponderado pelo custo orçado</strong> — os itens mais caros pesam mais, ao
-          contrário da média simples. Só itens com tag. Tela de leitura; não altera nada.
+          contrário da média simples. Considera <strong>todos os serviços</strong> da obra. Tela de leitura; não altera nada.
         </p>
       </div>
 
@@ -97,7 +97,7 @@ export default function AvancoCusto() {
       ) : isLoading ? (
         <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-accent" /></div>
       ) : itens.length === 0 ? (
-        <Card><CardContent className="py-12 text-center text-sm text-muted-foreground font-body">Esta obra não tem itens com tag.</CardContent></Card>
+        <Card><CardContent className="py-12 text-center text-sm text-muted-foreground font-body">Esta obra não tem itens cadastrados.</CardContent></Card>
       ) : (
         <>
           {/* Cards principais */}
@@ -118,11 +118,11 @@ export default function AvancoCusto() {
               </CardContent>
             </Card>
             <Card>
-              <CardHeader className="pb-1"><CardTitle className="text-xs font-body text-muted-foreground font-normal">Custo orçado (itens com tag)</CardTitle></CardHeader>
+              <CardHeader className="pb-1"><CardTitle className="text-xs font-body text-muted-foreground font-normal">Custo orçado (total)</CardTitle></CardHeader>
               <CardContent><div className="text-2xl font-heading font-bold text-foreground">{fmtRs(g.custoTotal)}</div></CardContent>
             </Card>
             <Card>
-              <CardHeader className="pb-1"><CardTitle className="text-xs font-body text-muted-foreground font-normal">Itens com tag</CardTitle></CardHeader>
+              <CardHeader className="pb-1"><CardTitle className="text-xs font-body text-muted-foreground font-normal">Itens</CardTitle></CardHeader>
               <CardContent>
                 <div className="text-2xl font-heading font-bold text-foreground">{g.n}</div>
                 <div className="text-xs font-body text-muted-foreground mt-0.5">{g.comAvanco} com avanço lançado · {g.comCusto} com custo</div>
@@ -204,9 +204,10 @@ export default function AvancoCusto() {
 
           {semCusto.length > 0 && (
             <Card className="border-amber-300/50">
-              <CardHeader className="pb-2"><CardTitle className="text-sm font-heading text-amber-700 dark:text-amber-400">A conferir — {semCusto.length} item(ns) com tag sem custo no orçamento</CardTitle></CardHeader>
+              <CardHeader className="pb-2"><CardTitle className="text-sm font-heading text-amber-700 dark:text-amber-400">A conferir — {semCusto.length} item(ns) sem custo no orçamento</CardTitle></CardHeader>
               <CardContent className="text-xs font-body text-muted-foreground space-y-0.5">
-                {semCusto.map((it) => <div key={it.eap_item_id}>{it.codigo} · {it.descricao}</div>)}
+                {semCusto.slice(0, 20).map((it) => <div key={it.eap_item_id}>{it.codigo} · {it.descricao}</div>)}
+                {semCusto.length > 20 && <div className="pt-1 italic">+ {semCusto.length - 20} item(ns)…</div>}
               </CardContent>
             </Card>
           )}
