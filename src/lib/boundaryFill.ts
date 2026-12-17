@@ -199,7 +199,7 @@ export function preencherArea(opts: Opts): PreencherResult {
     const cx = k % CW, cy = (k - cx) / CW;
     return [cx, cy] as [number, number];
   });
-  const simpl = douglasPeucker(pxPts, 1.2);
+  const simpl = douglasPeucker(pxPts, 2.5);
   const outline = simpl.map(([cx, cy]) => [
     vb.minX + (cx / W) * vb.width,
     vb.minY + (cy / H) * vb.height,

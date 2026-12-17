@@ -101,6 +101,8 @@ export default function Medicao() {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
   const [panStart, setPanStart] = useState({ x: 0, y: 0 });
+  const [dragPtIdx, setDragPtIdx] = useState<number | null>(null); // vértice sendo arrastado
+  const justDraggedRef = useRef(false); // suprime o clique logo após arrastar um ponto
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const svgContainerRef = useRef<HTMLDivElement>(null);
   const fittedRef = useRef<HTMLDivElement>(null);
@@ -116,6 +118,8 @@ export default function Medicao() {
   const [distInput, setDistInput] = useState('');
   // qual vértice do projeto (polilinha, índice) foi o último ponto marcado — pra seguir a borda
   const lastBaseSnapRef = useRef<{ pl: number; i: number } | null>(null);
+  // ids dos traços/áreas criados NESTA sessão, p/ o Ctrl+Z desfazer o último
+  const undoStackRef = useRef<string[]>([]);
   // ferramenta ativa: desenhar traço, preencher área (balde) ou desenhar linha auxiliar
   const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset'>('desenho');
   const [auxSegs, setAuxSegs] = useState<{ x: number; y: number }[][]>([]); // linhas auxiliares salvas (%)
@@ -258,13 +262,34 @@ export default function Medicao() {
   // ------- pan / zoom -------
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
+      justDraggedRef.current = false;
+      // pan: botão do meio/direito ou Alt
       if (e.button === 1 || e.button === 2 || e.altKey) {
         e.preventDefault();
         setIsPanning(true);
         setPanStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+        return;
+      }
+      // arrastar um vértice existente (botão esquerdo, modo Desenhar)
+      if (e.button === 0 && tool === 'desenho' && pontos.length > 0) {
+        const p = clientToPct(e);
+        if (p) {
+          const { rw, rh } = rectWH();
+          let hit = -1;
+          let bd = 16 * 16;
+          for (let i = 0; i < pontos.length; i++) {
+            const d = distPx2(p, pontos[i], rw, rh);
+            if (d < bd) { bd = d; hit = i; }
+          }
+          if (hit >= 0) {
+            e.preventDefault();
+            setDragPtIdx(hit);
+            justDraggedRef.current = true;
+          }
+        }
       }
     },
-    [pan],
+    [pan, pontos, tool], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const clientToPct = (e: React.MouseEvent) => {
     const target = fittedRef.current;
@@ -389,6 +414,19 @@ export default function Medicao() {
 
   const nearestSnap = (p: { x: number; y: number }) => computeSnap(p).pt;
 
+  // snap SÓ na geometria do projeto (ignora os pontos da própria medição) — pro arraste
+  // de vértices não colar num vizinho do mesmo polígono
+  const snapParaArraste = (p: { x: number; y: number }) => {
+    if (!snapOn) return p;
+    const { rw, rh } = rectWH();
+    const v = nearestBaseSnap(p);
+    if (v && distPx2(v, p, rw, rh) <= 10 * 10) return { x: v.x, y: v.y };
+    const e = nearestOnEdges(p, rw, rh, 16);
+    if (e) return e;
+    if (v) return { x: v.x, y: v.y };
+    return p;
+  };
+
   // acha o vértice do projeto mais próximo, com a polilinha e o índice (pra seguir a borda)
   const nearestBaseSnap = (p: { x: number; y: number }) => {
     if (!snapOn) return null;
@@ -440,10 +478,21 @@ export default function Medicao() {
       return;
     }
     const p = clientToPct(e);
+    // arrastando um vértice: move o ponto pro cursor (grudando só na geometria do projeto)
+    if (dragPtIdx !== null && p) {
+      const snapped = snapParaArraste(p);
+      setPontos(prev => prev.map((pt, i) => (i === dragPtIdx ? snapped : pt)));
+      setSnapTarget(snapOn ? snapped : null);
+      setHoverPct(p);
+      return;
+    }
     setHoverPct(p);
     setSnapTarget(p ? nearestSnap(p) : null);
   };
-  const handleMouseUp = useCallback(() => setIsPanning(false), []);
+  const handleMouseUp = useCallback(() => {
+    setIsPanning(false);
+    setDragPtIdx(null);
+  }, []);
   const handleWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
     const delta = e.deltaY > 0 ? 0.9 : 1.1;
@@ -563,7 +612,7 @@ export default function Medicao() {
     if (!obraId) return;
     try {
       const pontosDxf = pts.map(pctParaDxf);
-      await createMedicao({
+      const novo = await createMedicao({
         obra_id: obraId,
         planta_id: plantaId,
         sistema,
@@ -573,6 +622,7 @@ export default function Medicao() {
         comprimento: medirDxf(pontosDxf, tipo),
         created_by: user?.id ?? null,
       });
+      if (novo?.id) undoStackRef.current.push(novo.id); // p/ o Ctrl+Z
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
       setPontos([]);
       toast({ title: tipo === 'area' ? 'Área pintada' : 'Traço salvo' });
@@ -626,12 +676,19 @@ export default function Medicao() {
       return;
     }
     const outlinePct = res.outline.map(([x, y]) => dxfParaPct({ x, y }));
-    salvarTraco(outlinePct, 'area');
+    // NÃO salva direto: carrega como prévia editável (arraste os pontos) e deixa o
+    // usuário conferir. Vira "Feito" só ao clicar em "Fechar e pintar" / Salvar.
+    setPontos(outlinePct);
+    lastBaseSnapRef.current = null;
+    setTool('desenho');
+    toast({ title: 'Área detectada', description: 'Arraste os pontos pra ajustar e clique em "Fechar e pintar".' });
   };
 
   // clique na planta: usa o vértice com snap (igual AutoCAD); fecha e pinta só ao clicar EM CIMA do 1º ponto
   const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (isPanning) return;
+    // acabou de arrastar um vértice → não trata como clique (não adiciona ponto)
+    if (justDraggedRef.current) { justDraggedRef.current = false; return; }
     const raw = clientToPct(e);
     if (!raw) return;
 
@@ -715,26 +772,52 @@ export default function Medicao() {
     if (pts.length < 2) return;
     const cursor = pctParaDxf(raw);
 
-    // normal unitária de cada vértice (média das normais dos segmentos vizinhos)
     const segNormal = (a: number[], b: number[]) => {
       const tx = b[0] - a[0], ty = b[1] - a[1];
       const l = Math.hypot(tx, ty) || 1;
       return [-ty / l, tx / l];
     };
-    const normals: number[][] = pts.map((_, i) => {
-      const nPrev = i > 0 ? segNormal(pts[i - 1], pts[i]) : null;
-      const nNext = i < pts.length - 1 ? segNormal(pts[i], pts[i + 1]) : null;
-      const nx = (nPrev?.[0] ?? 0) + (nNext?.[0] ?? 0);
-      const ny = (nPrev?.[1] ?? 0) + (nNext?.[1] ?? 0);
-      const l = Math.hypot(nx, ny) || 1;
-      return [nx / l, ny / l];
-    });
 
-    // lado: sinal pela 1ª aresta (normal · (cursor - ponto))
-    const n0 = segNormal(pts[0], pts[1]);
-    const lado = Math.sign(n0[0] * (cursor.x - pts[0][0]) + n0[1] * (cursor.y - pts[0][1])) || 1;
+    // lado (qual direção): sinal pela aresta mais próxima do clique
+    let nearSeg = 0, nearD = Infinity;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const ax = pts[i][0], ay = pts[i][1], bx = pts[i + 1][0], by = pts[i + 1][1];
+      const vx = bx - ax, vy = by - ay; const len2 = vx * vx + vy * vy || 1;
+      let t = ((cursor.x - ax) * vx + (cursor.y - ay) * vy) / len2; t = Math.max(0, Math.min(1, t));
+      const qx = ax + t * vx, qy = ay + t * vy;
+      const dd = (qx - cursor.x) ** 2 + (qy - cursor.y) ** 2;
+      if (dd < nearD) { nearD = dd; nearSeg = i; }
+    }
+    const nn = segNormal(pts[nearSeg], pts[nearSeg + 1]);
+    const lado = Math.sign(nn[0] * (cursor.x - pts[nearSeg][0]) + nn[1] * (cursor.y - pts[nearSeg][1])) || 1;
 
-    const paralela = pts.map((p, i) => dxfParaPct({ x: p[0] + normals[i][0] * d * lado, y: p[1] + normals[i][1] * d * lado }));
+    // OFFSET DE VERDADE: desloca cada segmento perpendicularmente por d, depois junta
+    // os segmentos vizinhos pela interseção (miter) -> distância constante, fica nivelado.
+    type Seg = { a: number[]; b: number[]; dir: number[] };
+    const offs: Seg[] = [];
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const n = segNormal(pts[i], pts[i + 1]);
+      const ox = n[0] * d * lado, oy = n[1] * d * lado;
+      offs.push({
+        a: [pts[i][0] + ox, pts[i][1] + oy],
+        b: [pts[i + 1][0] + ox, pts[i + 1][1] + oy],
+        dir: [pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]],
+      });
+    }
+    const intersecta = (p1: number[], d1: number[], p2: number[], d2: number[]) => {
+      const den = d1[0] * d2[1] - d1[1] * d2[0];
+      if (Math.abs(den) < 1e-9) return null; // paralelos
+      const t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / den;
+      return [p1[0] + t * d1[0], p1[1] + t * d1[1]];
+    };
+    const geoOut: number[][] = [offs[0].a];
+    for (let j = 1; j < offs.length; j++) {
+      const ip = intersecta(offs[j - 1].a, offs[j - 1].dir, offs[j].a, offs[j].dir);
+      geoOut.push(ip ?? offs[j].a);
+    }
+    geoOut.push(offs[offs.length - 1].b);
+
+    const paralela = geoOut.map(g => dxfParaPct({ x: g[0], y: g[1] }));
     setAuxSegs(prev => [...prev, paralela]);
     toast({ title: 'Linha paralela criada', description: `Offset de ${fmt(dMeters)} m — já entra no preencher.` });
   };
@@ -784,6 +867,12 @@ export default function Medicao() {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      // Ctrl+Z / Cmd+Z: desfaz a última coisa feita (ponto em andamento ou último traço salvo)
+      if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        desfazerUltimo();
+        return;
+      }
       // ferramenta linha auxiliar tem seus próprios atalhos
       if (tool === 'aux') {
         if (e.key === 'Escape') setAuxDraft([]);
@@ -803,7 +892,7 @@ export default function Medicao() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [pontos, tipoAtual, tool, auxDraft]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pontos, tipoAtual, tool, auxDraft, obraId, sistema]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const excluir = async (id: string) => {
     try {
@@ -814,6 +903,26 @@ export default function Medicao() {
       toast({ title: 'Erro', description: err.message, variant: 'destructive' });
     }
   };
+
+  // Ctrl+Z: desfaz a última ação — 1) ponto em andamento, 2) linha aux em andamento,
+  // 3) último traço/área criado nesta sessão (remove do banco).
+  const desfazerUltimo = async () => {
+    if (pontos.length > 0) { desfazerPonto(); return; }
+    if (auxDraft.length > 0) { setAuxDraft(p => p.slice(0, -1)); return; }
+    const id = undoStackRef.current.pop();
+    if (!id) { toast({ title: 'Nada para desfazer' }); return; }
+    try {
+      await deleteMedicao(id);
+      queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+      toast({ title: 'Desfeito', description: 'Último traço removido.' });
+    } catch (err: any) {
+      undoStackRef.current.push(id); // falhou → devolve pra pilha
+      toast({ title: 'Erro ao desfazer', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  // troca de obra/serviço zera o histórico de desfazer (só desfaz o que foi feito na visão atual)
+  useEffect(() => { undoStackRef.current = []; }, [obraId, sistema]);
 
   const mudarStatus = async (id: string, s: MedicaoStatus) => {
     try {
@@ -1472,7 +1581,16 @@ export default function Medicao() {
                       />
                     )}
                     {pontos.map((p, i) => (
-                      <circle key={i} cx={p.x} cy={p.y} r={ptRadius} fill={statusCor(statusSel)} />
+                      <circle
+                        key={i}
+                        cx={p.x}
+                        cy={p.y}
+                        r={dragPtIdx === i ? ptRadius * 2.4 : ptRadius * 1.6}
+                        fill={statusCor(statusSel)}
+                        stroke="#ffffff"
+                        strokeWidth={sw(0.8)}
+                        vectorEffect="non-scaling-stroke"
+                      />
                     ))}
                     {/* 1º ponto destacado como alvo pra fechar o contorno */}
                     {pontos.length >= 3 && (
