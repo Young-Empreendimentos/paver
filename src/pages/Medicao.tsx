@@ -401,18 +401,17 @@ export default function Medicao() {
   // botão "Salvar traço": salva aberto (linha) ou, se for serviço de área, como área
   const finalizarTraco = () => salvarTraco(pontos, tipoAtual);
 
-  // distância ao 1º ponto pra detectar fechamento (em % do viewport)
-  const CLOSE_THRESH = 2.5;
-
-  // clique na planta: usa o vértice com snap (igual AutoCAD); fecha e pinta ao voltar no 1º ponto
+  // clique na planta: usa o vértice com snap (igual AutoCAD); fecha e pinta só ao clicar EM CIMA do 1º ponto
   const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (isPanning) return;
     const raw = clientToPct(e);
     if (!raw) return;
     const p = nearestSnap(raw) ?? raw;
+    // só fecha se o clique cair praticamente sobre o 1º ponto (tolerância pequena, ~tamanho do marcador)
     if (pontos.length >= 3) {
+      const closeThresh = ptRadius * 2.5;
       const d = Math.hypot(p.x - pontos[0].x, p.y - pontos[0].y);
-      if (d < CLOSE_THRESH) {
+      if (d < closeThresh) {
         salvarTraco(pontos, 'area'); // fechou o contorno → pinta a área
         return;
       }
