@@ -1224,7 +1224,7 @@ export default function Medicao() {
             {/* seletor de ferramenta */}
             {([
               ['desenho', 'Desenhar', 'Traçar linha/área ponto a ponto'],
-              ['linha', 'Selecionar linha', 'Clica numa linha do projeto e marca ela inteira (alinhado, pega todos os pontos)'],
+              ['linha', 'Colorir ao selecionar', 'Clica numa linha do projeto e colore ela inteira (alinhado, pega todos os pontos)'],
               ['preencher', 'Preencher', 'Clica dentro de um espaço fechado e pinta a área (acha o contorno sozinho)'],
               ['aux', 'Linha aux', 'Desenhar linhas de apoio p/ fechar vãos antes de preencher (Enter finaliza)'],
               ['offset', 'Offset', 'Clica numa linha do projeto p/ criar uma paralela na distância do campo Dist'],
