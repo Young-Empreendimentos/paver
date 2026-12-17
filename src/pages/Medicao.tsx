@@ -120,6 +120,7 @@ export default function Medicao() {
   const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset'>('desenho');
   const [auxSegs, setAuxSegs] = useState<{ x: number; y: number }[][]>([]); // linhas auxiliares salvas (%)
   const [auxDraft, setAuxDraft] = useState<{ x: number; y: number }[]>([]); // linha auxiliar em andamento (%)
+  const [ortho, setOrtho] = useState(true); // trava H/V no desenho da linha auxiliar (igual AutoCAD)
 
   const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
 
@@ -594,6 +595,15 @@ export default function Medicao() {
     return [g.x, g.y];
   };
 
+  // ORTHO: trava o ponto em H ou V em relação ao anterior (em coords reais, não distorce)
+  const aplicarOrtho = (lastPct: { x: number; y: number }, alvoPct: { x: number; y: number }) => {
+    const last = pctParaDxf(lastPct);
+    const cur = pctParaDxf(alvoPct);
+    const dx = Math.abs(cur.x - last.x);
+    const dy = Math.abs(cur.y - last.y);
+    return dxfParaPct(dx >= dy ? { x: cur.x, y: last.y } : { x: last.x, y: cur.y });
+  };
+
   // BALDE: clica dentro de um espaço fechado -> acha o contorno (projeto + linhas aux) e pinta
   const preencherNoClique = (raw: { x: number; y: number }) => {
     if (!geo || !viewBox) {
@@ -631,9 +641,10 @@ export default function Medicao() {
       return;
     }
 
-    // LINHA AUXILIAR: acumula pontos (com snap) numa linha temporária
+    // LINHA AUXILIAR: acumula pontos (com snap) numa linha temporária; ORTHO trava H/V
     if (tool === 'aux') {
-      const ps = computeSnap(raw).pt ?? raw;
+      let ps = computeSnap(raw).pt ?? raw;
+      if (ortho && auxDraft.length > 0) ps = aplicarOrtho(auxDraft[auxDraft.length - 1], ps);
       setAuxDraft(prev => [...prev, ps]);
       return;
     }
@@ -1139,6 +1150,13 @@ export default function Medicao() {
             {tool === 'aux' && (
               <>
                 <button
+                  onClick={() => setOrtho(v => !v)}
+                  className={`rounded-md px-2 py-1 text-xs transition ${ortho ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
+                  title="Ortho: trava a linha em horizontal/vertical (igual AutoCAD)"
+                >
+                  Ortho {ortho ? 'on' : 'off'}
+                </button>
+                <button
                   onClick={() => setAuxDraft(p => p.slice(0, -1))}
                   disabled={auxDraft.length === 0}
                   className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
@@ -1370,18 +1388,23 @@ export default function Medicao() {
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
-                    {tool === 'aux' && auxDraft.length > 0 && (snapTarget ?? hoverPct) && (
-                      <line
-                        x1={auxDraft[auxDraft.length - 1].x}
-                        y1={auxDraft[auxDraft.length - 1].y}
-                        x2={(snapTarget ?? hoverPct)!.x}
-                        y2={(snapTarget ?? hoverPct)!.y}
-                        stroke="#fbbf24"
-                        strokeWidth={sw(0.7)}
-                        strokeDasharray={`${sw(0.7)} ${sw(0.7)}`}
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    )}
+                    {tool === 'aux' && auxDraft.length > 0 && (snapTarget ?? hoverPct) && (() => {
+                      const last = auxDraft[auxDraft.length - 1];
+                      const alvo = (snapTarget ?? hoverPct)!;
+                      const fim = ortho ? aplicarOrtho(last, alvo) : alvo;
+                      return (
+                        <line
+                          x1={last.x}
+                          y1={last.y}
+                          x2={fim.x}
+                          y2={fim.y}
+                          stroke="#fbbf24"
+                          strokeWidth={sw(0.7)}
+                          strokeDasharray={`${sw(0.7)} ${sw(0.7)}`}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      );
+                    })()}
                     {auxDraft.map((p, i) => (
                       <rect
                         key={`auxp-${i}`}
