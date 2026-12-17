@@ -1217,29 +1217,10 @@ export default function Medicao() {
           {dxfError || 'Esta obra ainda não tem mapa para este serviço.'}
         </p>
       ) : (
-        <div
-          ref={svgContainerRef}
-          className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-[#1e1e1e]"
-          style={{ minHeight: '280px' }}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={() => {
-            handleMouseUp();
-            setSnapTarget(null);
-            setHoverPct(null);
-          }}
-          onWheel={handleWheel}
-          onContextMenu={e => e.preventDefault()}
-        >
-          {/* barra de desenho flutuante (sobre o mapa, estilo AutoCAD) — escondida na apresentação */}
+        <>
+          {/* barra de ferramentas — acima do mapa (área de cima), compacta */}
           {!apresentar && (
-          <div
-            className="absolute left-1/2 top-2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-black/60 px-2 py-1.5 text-white shadow-lg backdrop-blur"
-            onMouseDown={e => e.stopPropagation()}
-            onClick={e => e.stopPropagation()}
-            onWheel={e => e.stopPropagation()}
-          >
+          <div className="mx-auto flex shrink-0 flex-wrap items-center justify-center gap-1 rounded-lg border border-border bg-[#1e1e1e] px-2 py-1 text-white shadow-md">
             {/* seletor de ferramenta */}
             {([
               ['desenho', 'Desenhar', 'Traçar linha/área ponto a ponto'],
@@ -1416,6 +1397,22 @@ export default function Medicao() {
             )}
           </div>
           )}
+
+          <div
+            ref={svgContainerRef}
+            className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-[#1e1e1e]"
+            style={{ minHeight: '280px' }}
+            onMouseDown={handleMouseDown}
+            onMouseMove={handleMouseMove}
+            onMouseUp={handleMouseUp}
+            onMouseLeave={() => {
+              handleMouseUp();
+              setSnapTarget(null);
+              setHoverPct(null);
+            }}
+            onWheel={handleWheel}
+            onContextMenu={e => e.preventDefault()}
+          >
 
           {/* zoom (overlay no canto do mapa) */}
           <div className="absolute bottom-2 left-2 z-10 flex items-center gap-0.5 rounded-md border border-white/15 bg-black/40 p-0.5 backdrop-blur">
@@ -1763,6 +1760,7 @@ export default function Medicao() {
             </div>
           </div>
         </div>
+        </>
       )}
 
       {/* lista de traços (escondida na apresentação) */}
