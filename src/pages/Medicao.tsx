@@ -166,7 +166,9 @@ export default function Medicao() {
       // água tenta o mapa próprio e, se não houver, cai na base do loteamento
       const candidatos = kind === 'agua' ? ['agua', 'base'] : [kind];
       for (const k of candidatos) {
-        const r = await fetch(`${import.meta.env.BASE_URL}geo/${obraId}_${k}.json`);
+        // cache: 'no-cache' => revalida com o servidor (ETag). Sem isso o navegador
+        // servia o geo antigo do cache HTTP por ~10min, parecendo que "nao atualizou".
+        const r = await fetch(`${import.meta.env.BASE_URL}geo/${obraId}_${k}.json`, { cache: 'no-cache' });
         if (r.ok) return (await r.json()) as Geo;
       }
       return null;
