@@ -543,17 +543,16 @@ export default function Medicao() {
   const sw = (px: number) => px / Math.max(zoom, 0.05); // helper p/ traços da medição
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-heading font-bold">Medição (as-built visual)</h1>
-        <p className="text-sm text-muted-foreground font-body">
-          Marque na planta do projeto o que já foi executado, por sistema. Verde = feito, amarelo = pendente,
-          vermelho = não será feito assim.
+    <div className="flex h-[calc(100vh-3rem)] min-h-0 flex-col gap-2">
+      <div className="flex items-baseline gap-3 shrink-0">
+        <h1 className="text-lg font-heading font-bold">Medição (as-built visual)</h1>
+        <p className="hidden truncate text-xs text-muted-foreground font-body lg:block">
+          Pinte o que já foi executado por serviço — verde = feito, amarelo = pendente, vermelho = não será feito.
         </p>
       </div>
 
       {/* seletores */}
-      <div className="flex flex-wrap items-end gap-3">
+      <div className="flex flex-wrap items-end gap-3 shrink-0">
         <div className="space-y-1">
           <Label className="text-xs">Obra</Label>
           <Select value={obraId} onValueChange={setObraId}>
@@ -599,7 +598,7 @@ export default function Medicao() {
           />
         </div>
 
-        {isAdmin && (
+        {isAdmin && !geo && (
           <div className="space-y-1">
             <Label className="text-xs">Planta deste serviço (DXF)</Label>
             <div className="flex items-center gap-2">
@@ -635,13 +634,13 @@ export default function Medicao() {
       </div>
 
       {/* totais */}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 shrink-0">
         {STATUS.map(s => (
           <div
             key={s.id}
-            className="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs font-body"
+            className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-body"
           >
-            <span className="h-3 w-3 rounded-full" style={{ backgroundColor: s.cor }} />
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: s.cor }} />
             <span>{s.nome}</span>
             <span className="font-semibold">
               {fmt(totais[s.id])} {unidade}
@@ -651,8 +650,8 @@ export default function Medicao() {
       </div>
 
       {/* barra de desenho */}
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-3 p-3">
+      <Card className="shrink-0">
+        <CardContent className="flex flex-wrap items-center gap-3 p-2">
           <div className="flex items-center gap-2">
             <Label className="text-xs">Marcar como</Label>
             <Select value={statusSel} onValueChange={v => setStatusSel(v as MedicaoStatus)}>
@@ -741,7 +740,7 @@ export default function Medicao() {
       </Card>
 
       {/* zoom */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 shrink-0">
         <Button variant="outline" size="icon" onClick={() => setZoom(z => Math.max(0.1, z / 1.25))}>
           <ZoomOut className="h-4 w-4" />
         </Button>
@@ -792,8 +791,8 @@ export default function Medicao() {
       ) : (
         <div
           ref={svgContainerRef}
-          className="relative overflow-hidden rounded-lg border border-border bg-muted/20"
-          style={{ height: '70vh', minHeight: '420px' }}
+          className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-muted/20"
+          style={{ minHeight: '280px' }}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
@@ -1011,12 +1010,12 @@ export default function Medicao() {
 
       {/* lista de traços */}
       {medicoes.length > 0 && (
-        <Card>
-          <CardContent className="p-3">
-            <p className="mb-2 text-sm font-heading font-semibold">
+        <Card className="shrink-0">
+          <CardContent className="p-2">
+            <p className="mb-1 text-xs font-heading font-semibold">
               Traços deste sistema ({medicoes.length})
             </p>
-            <ScrollArea className="max-h-64">
+            <ScrollArea className="h-24">
               <div className="space-y-1 pr-2">
                 {medicoes.map((m, idx) => (
                   <div
