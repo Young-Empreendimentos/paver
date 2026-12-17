@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import DxfParser from 'dxf-parser';
-import { Loader2, ZoomIn, ZoomOut, RotateCcw, Trash2, Undo2, Check, X, Ruler, Layers, Eye, EyeOff } from 'lucide-react';
+import { Loader2, ZoomIn, ZoomOut, RotateCcw, Trash2, Undo2, Check, X, Ruler, Layers, Eye, EyeOff, Maximize2 } from 'lucide-react';
 import { parseDxfToSvg, DxfSvgData, DxfLayer } from '@/lib/dxfRenderer';
 import { preencherArea } from '@/lib/boundaryFill';
 import {
@@ -125,6 +125,12 @@ export default function Medicao() {
   const [auxSegs, setAuxSegs] = useState<{ x: number; y: number }[][]>([]); // linhas auxiliares salvas (%)
   const [auxDraft, setAuxDraft] = useState<{ x: number; y: number }[]>([]); // linha auxiliar em andamento (%)
   const [ortho, setOrtho] = useState(false); // trava H/V no desenho da linha auxiliar (igual AutoCAD); snap tem prioridade
+  // --- apresentação / filtro (pro Eduardo ver o avanço) ---
+  const [statusVisivel, setStatusVisivel] = useState<Record<string, boolean>>({ feito_pago: true, feito_diferente: true, nao_fazer: true });
+  const [destacarRede, setDestacarRede] = useState(false); // escurece lotes e realça a rede do serviço
+  const [apresentar, setApresentar] = useState(false); // modo tela cheia
+  const statusKey = (s: MedicaoStatus) => (s === 'feito_medir' ? 'feito_pago' : s);
+  const statusVisivelDe = (s: MedicaoStatus) => statusVisivel[statusKey(s)] ?? true;
 
   const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
 
@@ -867,6 +873,11 @@ export default function Medicao() {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      // na apresentação, Esc sai do modo tela cheia
+      if (apresentar) {
+        if (e.key === 'Escape') { setApresentar(false); }
+        return;
+      }
       // Ctrl+Z / Cmd+Z: desfaz a última coisa feita (ponto em andamento ou último traço salvo)
       if (!typing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -892,7 +903,7 @@ export default function Medicao() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [pontos, tipoAtual, tool, auxDraft, obraId, sistema]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pontos, tipoAtual, tool, auxDraft, obraId, sistema, apresentar]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const excluir = async (id: string) => {
     try {
@@ -1002,10 +1013,18 @@ export default function Medicao() {
   const sw = (px: number) => px / Math.max(zoom, 0.05); // helper p/ traços da medição
 
   return (
-    <div className="flex h-[calc(100vh-3rem)] min-h-0 flex-col gap-2">
+    <div
+      className={
+        apresentar
+          ? 'fixed inset-0 z-50 flex min-h-0 flex-col gap-2 bg-[#0d0d0d] p-3'
+          : 'flex h-[calc(100vh-3rem)] min-h-0 flex-col gap-2'
+      }
+    >
       {/* barra superior: tudo em uma linha só */}
-      <div className="flex flex-wrap items-center gap-2 shrink-0">
-        <h1 className="mr-1 text-base font-heading font-bold">Medição</h1>
+      <div className={`flex flex-wrap items-center gap-2 shrink-0 ${apresentar ? 'text-white' : ''}`}>
+        <h1 className={`mr-1 text-base font-heading font-bold ${apresentar ? 'text-white' : ''}`}>
+          {apresentar ? 'Avanço da obra' : 'Medição'}
+        </h1>
 
         <Select value={obraId} onValueChange={setObraId}>
           <SelectTrigger className="h-9 w-48">
@@ -1034,6 +1053,7 @@ export default function Medicao() {
         </Select>
 
         {/* escala em popover (ícone) */}
+        {!apresentar && (
         <Popover>
           <PopoverTrigger asChild>
             <Button variant="outline" size="icon" className="h-9 w-9" title="Escala (m por unidade do DXF)">
@@ -1054,8 +1074,9 @@ export default function Medicao() {
             </p>
           </PopoverContent>
         </Popover>
+        )}
 
-        {isAdmin && !geo && (
+        {!apresentar && isAdmin && !geo && (
           <>
             <Button
               variant="outline"
@@ -1084,20 +1105,58 @@ export default function Medicao() {
           </>
         )}
 
-        {/* totais (só os 2 marcáveis) */}
+        {/* totais + filtro (clicar no chip mostra/esconde aquele status no mapa) */}
         <div className="ml-auto flex items-center gap-1.5">
-          {STATUS_MARCAR.map(s => (
-            <div
-              key={s.id}
-              className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-body"
-            >
-              <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: s.cor }} />
-              <span className="hidden sm:inline">{s.nome}</span>
-              <span className="font-semibold">
-                {fmt(totais[s.id])} {unidade}
-              </span>
-            </div>
-          ))}
+          {STATUS_MARCAR.map(s => {
+            const on = statusVisivel[s.id] ?? true;
+            return (
+              <button
+                key={s.id}
+                onClick={() => setStatusVisivel(v => ({ ...v, [s.id]: !on }))}
+                className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-body transition ${
+                  apresentar ? 'border-white/25 text-white' : ''
+                } ${on ? '' : 'opacity-35 line-through'}`}
+                title={on ? `Ocultar "${s.nome}" no mapa` : `Mostrar "${s.nome}" no mapa`}
+              >
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: s.cor }} />
+                <span className="hidden sm:inline">{s.nome}</span>
+                <span className="font-semibold">
+                  {fmt(totais[s.id])} {unidade}
+                </span>
+              </button>
+            );
+          })}
+
+          <button
+            onClick={() => setDestacarRede(v => !v)}
+            className={`rounded-md border px-2 py-1 text-xs transition ${
+              destacarRede
+                ? 'bg-accent text-accent-foreground border-accent'
+                : apresentar
+                  ? 'border-white/25 text-white hover:bg-white/10'
+                  : 'hover:bg-muted'
+            }`}
+            title="Escurece os lotes e realça a rede do serviço + o que foi feito"
+          >
+            Destacar rede
+          </button>
+
+          <Button
+            variant={apresentar ? 'secondary' : 'default'}
+            size="sm"
+            className="h-9"
+            onClick={() =>
+              setApresentar(a => {
+                const n = !a;
+                if (n) setDestacarRede(true);
+                return n;
+              })
+            }
+            title="Ver em tela cheia (apresentação)"
+          >
+            {apresentar ? <X className="mr-1 h-4 w-4" /> : <Maximize2 className="mr-1 h-4 w-4" />}
+            {apresentar ? 'Sair' : 'Apresentar'}
+          </Button>
         </div>
       </div>
 
@@ -1129,7 +1188,8 @@ export default function Medicao() {
           onWheel={handleWheel}
           onContextMenu={e => e.preventDefault()}
         >
-          {/* barra de desenho flutuante (sobre o mapa, estilo AutoCAD) */}
+          {/* barra de desenho flutuante (sobre o mapa, estilo AutoCAD) — escondida na apresentação */}
+          {!apresentar && (
           <div
             className="absolute left-1/2 top-2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-black/60 px-2 py-1.5 text-white shadow-lg backdrop-blur"
             onMouseDown={e => e.stopPropagation()}
@@ -1307,6 +1367,7 @@ export default function Medicao() {
               </button>
             )}
           </div>
+          )}
 
           {/* zoom (overlay no canto do mapa) */}
           <div className="absolute bottom-2 left-2 z-10 flex items-center gap-0.5 rounded-md border border-white/15 bg-black/40 p-0.5 backdrop-blur">
@@ -1409,17 +1470,23 @@ export default function Medicao() {
                     preserveAspectRatio="none"
                   >
                     {geo
-                      ? geo.polylines.map((pl, i) => (
-                          <polyline
-                            key={i}
-                            points={pl.p.map(([x, y]) => `${x},${y}`).join(' ')}
-                            fill="none"
-                            stroke={pl.c === '#111111' ? '#d4d4d4' : pl.c}
-                            strokeWidth={baseSW}
-                            strokeLinejoin="round"
-                            vectorEffect="non-scaling-stroke"
-                          />
-                        ))
+                      ? geo.polylines.map((pl, i) => {
+                          const ehBase = pl.c === '#111111';
+                          // destacar rede: escurece os lotes e engrossa/realça a rede do serviço
+                          const cor = ehBase ? (destacarRede ? '#39393d' : '#d4d4d4') : pl.c;
+                          const w = !ehBase && destacarRede ? baseSW * 2.4 : baseSW;
+                          return (
+                            <polyline
+                              key={i}
+                              points={pl.p.map(([x, y]) => `${x},${y}`).join(' ')}
+                              fill="none"
+                              stroke={cor}
+                              strokeWidth={w}
+                              strokeLinejoin="round"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          );
+                        })
                       : dxfData &&
                         Array.from(dxfData.pathsByLayer.entries()).map(([layerName, paths]) => {
                           if (!visibleLayerNames.has(layerName)) return null;
@@ -1448,18 +1515,20 @@ export default function Medicao() {
                     preserveAspectRatio="none"
                   >
                     {medicoes.map(m => {
+                      if (!statusVisivelDe(m.status)) return null; // filtro de status
                       const pts = (m.pontos || []).map(dxfParaPct);
                       if (pts.length < 2) return null;
                       const cor = statusCor(m.status);
+                      const fop = apresentar ? 0.55 : 0.35; // mais forte na apresentação
                       if (m.tipo === 'area') {
                         return (
                           <polygon
                             key={m.id}
                             points={pointsStr(pts)}
                             fill={cor}
-                            fillOpacity={0.35}
+                            fillOpacity={fop}
                             stroke={cor}
-                            strokeWidth={sw(0.8)}
+                            strokeWidth={sw(apresentar ? 1.4 : 0.8)}
                             vectorEffect="non-scaling-stroke"
                           />
                         );
@@ -1470,7 +1539,7 @@ export default function Medicao() {
                           points={pointsStr(pts)}
                           fill="none"
                           stroke={cor}
-                          strokeWidth={sw(1)}
+                          strokeWidth={sw(apresentar ? 2.2 : 1)}
                           vectorEffect="non-scaling-stroke"
                         />
                       );
@@ -1635,8 +1704,8 @@ export default function Medicao() {
         </div>
       )}
 
-      {/* lista de traços */}
-      {medicoes.length > 0 && (
+      {/* lista de traços (escondida na apresentação) */}
+      {!apresentar && medicoes.length > 0 && (
         <Card className="shrink-0">
           <CardContent className="p-2">
             <p className="mb-1 text-xs font-heading font-semibold">
