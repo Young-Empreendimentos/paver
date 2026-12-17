@@ -1130,7 +1130,7 @@ export default function Medicao() {
       }
     >
       {/* barra superior: tudo em uma linha só */}
-      <div className={`flex flex-wrap items-center gap-2 shrink-0 ${apresentar ? 'text-white' : ''}`}>
+      <div className={`flex items-center gap-2 shrink-0 ${apresentar ? 'text-white' : ''}`}>
         <h1 className={`mr-1 text-base font-heading font-bold ${apresentar ? 'text-white' : ''}`}>
           {apresentar ? 'Avanço da obra' : 'Medição'}
         </h1>
@@ -1236,20 +1236,6 @@ export default function Medicao() {
             );
           })}
 
-          <button
-            onClick={() => setDestacarRede(v => !v)}
-            className={`rounded-md border px-2 py-1 text-xs transition ${
-              destacarRede
-                ? 'bg-accent text-accent-foreground border-accent'
-                : apresentar
-                  ? 'border-white/25 text-white hover:bg-white/10'
-                  : 'hover:bg-muted'
-            }`}
-            title="Escurece os lotes e realça a rede do serviço + o que foi feito"
-          >
-            Destacar rede
-          </button>
-
           <Button
             variant={apresentar ? 'secondary' : 'default'}
             size="sm"
@@ -1257,7 +1243,7 @@ export default function Medicao() {
             onClick={() =>
               setApresentar(a => {
                 const n = !a;
-                if (n) setDestacarRede(true);
+                setDestacarRede(n); // realça a rede só na apresentação
                 return n;
               })
             }
