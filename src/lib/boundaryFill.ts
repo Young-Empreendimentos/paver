@@ -19,6 +19,18 @@ interface Opts {
 }
 
 export function preencherArea(opts: Opts): PreencherResult {
+  // 1ª passada EXATA (vão = 0): idêntica ao comportamento antigo — zero regressão
+  // no que já preenche certo. Só se a área "vazar" (motivo 'aberto') tentamos de
+  // novo fechando automaticamente vãos pequenos (linhas que não se encostam de
+  // verdade), pra não precisar de linha auxiliar perfeita em cada ponta.
+  const exato = preencherComVao(opts, 0);
+  if (exato.ok || exato.motivo === 'vazio') return exato;
+  const comVao = preencherComVao(opts, 3);
+  if (comVao.ok) return comVao;
+  return exato; // mantém 'aberto' (com a orientação de usar linha auxiliar)
+}
+
+function preencherComVao(opts: Opts, vaoPx: number): PreencherResult {
   const { viewBox: vb, click } = opts;
   if (!vb || vb.width <= 0 || vb.height <= 0) return { ok: false, motivo: 'vazio' };
 
@@ -81,10 +93,15 @@ export function preencherArea(opts: Opts): PreencherResult {
     cap(gx(b[0]), gy(b[1]), 2);
   }
 
+  // barreira do flood: na passada com vão, engrossa as paredes p/ fechar folgas
+  // pequenas (gaps de até ~2*vaoPx). O 'wall' original fica guardado pra depois
+  // encostar o contorno na linha de verdade (sem o inset que o engrossamento cria).
+  const barreira = vaoPx > 0 ? dilata(wall, W, H, vaoPx) : wall;
+
   // ponto de partida (se caiu na parede, procura um livre em volta)
   let sx = Math.round(gx(click.x));
   let sy = Math.round(gy(click.y));
-  const livre = (x: number, y: number) => x >= 0 && x < W && y >= 0 && y < H && wall[y * W + x] === 0;
+  const livre = (x: number, y: number) => x >= 0 && x < W && y >= 0 && y < H && barreira[y * W + x] === 0;
   if (!livre(sx, sy)) {
     let achou = false;
     for (let r = 1; r <= 6 && !achou; r++) {
@@ -112,12 +129,16 @@ export function preencherArea(opts: Opts): PreencherResult {
       if (nx < 0 || nx >= W) continue;
       const n = viz[k];
       if (n < 0 || n >= W * H) continue;
-      if (filled[n] || wall[n]) continue;
+      if (filled[n] || barreira[n]) continue;
       filled[n] = 1;
       stack.push(n);
     }
   }
   if (tocouBorda) return { ok: false, motivo: 'aberto' };
+
+  // passada com vão: o flood ficou "recuado" vaoPx por causa da parede engrossada.
+  // Cresce de volta a região até a parede ORIGINAL, pra recuperar a área perdida.
+  if (vaoPx > 0) cresceAteParede(filled, wall, W, H, vaoPx);
 
   // dilata 1px para dentro da parede: o contorno encosta na linha (não para 1px antes)
   const grown = filled.slice();
@@ -237,4 +258,47 @@ function douglasPeucker(pts: [number, number][], eps: number): [number, number][
   const out: [number, number][] = [];
   for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[i]);
   return out;
+}
+
+// engrossa as paredes r px (dilatação 8-conexa) p/ fechar vãos pequenos no flood
+function dilata(src: Uint8Array, W: number, H: number, r: number): Uint8Array {
+  let cur = src;
+  for (let it = 0; it < r; it++) {
+    const nxt = cur.slice();
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (cur[i]) continue;
+        const l = x > 0, rt = x < W - 1, u = y > 0, d = y < H - 1;
+        if (
+          (l && cur[i - 1]) || (rt && cur[i + 1]) ||
+          (u && cur[i - W]) || (d && cur[i + W]) ||
+          (l && u && cur[i - W - 1]) || (rt && u && cur[i - W + 1]) ||
+          (l && d && cur[i + W - 1]) || (rt && d && cur[i + W + 1])
+        ) nxt[i] = 1;
+      }
+    }
+    cur = nxt;
+  }
+  return cur;
+}
+
+// cresce a região preenchida r px (4-conexo), barrada pela parede ORIGINAL —
+// recupera a área que o engrossamento da barreira tinha recuado
+function cresceAteParede(filled: Uint8Array, wall: Uint8Array, W: number, H: number, r: number) {
+  for (let it = 0; it < r; it++) {
+    const add: number[] = [];
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (filled[i] || wall[i]) continue;
+        if (
+          (x > 0 && filled[i - 1]) || (x < W - 1 && filled[i + 1]) ||
+          (y > 0 && filled[i - W]) || (y < H - 1 && filled[i + W])
+        ) add.push(i);
+      }
+    }
+    if (!add.length) break;
+    for (const i of add) filled[i] = 1;
+  }
 }
