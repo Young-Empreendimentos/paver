@@ -279,10 +279,12 @@ export default function Medicao() {
     if (!snapOn) return null;
     // raio de snap em px de tela -> % do conteúdo (independe do zoom; usa o rect já escalado)
     const rect = fittedRef.current?.getBoundingClientRect();
-    const SNAP_PX = 16;
-    const r = rect && rect.width ? (SNAP_PX / rect.width) * 100 : 1.4 / Math.max(zoom, 0.05);
-    // 1º prioriza os pontos das SUAS linhas (medições salvas + traço em andamento)
-    return closestWithin(p, userSnapPoints, r) ?? closestWithin(p, snapPoints, r);
+    const pxParaPct = (px: number) =>
+      rect && rect.width ? (px / rect.width) * 100 : px / 20 / Math.max(zoom, 0.05);
+    // 1º prioriza os pontos das SUAS linhas (raio maior); depois os vértices do projeto
+    return (
+      closestWithin(p, userSnapPoints, pxParaPct(28)) ?? closestWithin(p, snapPoints, pxParaPct(22))
+    );
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
@@ -994,16 +996,17 @@ export default function Medicao() {
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
-                    {/* marcador de snap (quadrado azul, igual AutoCAD) */}
+                    {/* marcador de snap (quadrado verde, igual AutoCAD) */}
                     {snapTarget && (
                       <rect
-                        x={snapTarget.x - ptRadius * 1.6}
-                        y={snapTarget.y - ptRadius * 1.6}
-                        width={ptRadius * 3.2}
-                        height={ptRadius * 3.2}
-                        fill="none"
-                        stroke="#0ea5e9"
-                        strokeWidth={sw(0.9)}
+                        x={snapTarget.x - ptRadius * 2.2}
+                        y={snapTarget.y - ptRadius * 2.2}
+                        width={ptRadius * 4.4}
+                        height={ptRadius * 4.4}
+                        fill="#22c55e"
+                        fillOpacity={0.2}
+                        stroke="#22c55e"
+                        strokeWidth={sw(1.4)}
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
