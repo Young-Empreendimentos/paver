@@ -48,6 +48,7 @@ const SISTEMAS: { id: MedicaoSistema; nome: string; tipo: 'linha' | 'area' }[] =
 const STATUS: { id: MedicaoStatus; nome: string; cor: string }[] = [
   { id: 'feito_pago', nome: 'Feito', cor: '#16a34a' },
   { id: 'feito_medir', nome: 'Feito', cor: '#16a34a' },
+  { id: 'feito_diferente', nome: 'Feito diferente do projeto', cor: '#a855f7' },
   { id: 'pendente', nome: 'Pendente', cor: '#eab308' },
   { id: 'nao_fazer', nome: 'Não será feito assim', cor: '#ef4444' },
 ];
@@ -55,6 +56,7 @@ const STATUS: { id: MedicaoStatus; nome: string; cor: string }[] = [
 // só estas podem ser marcadas — "pendente" é simplesmente o que ainda não foi pintado
 const STATUS_MARCAR: { id: MedicaoStatus; nome: string; cor: string }[] = [
   { id: 'feito_pago', nome: 'Feito', cor: '#16a34a' },
+  { id: 'feito_diferente', nome: 'Feito diferente do projeto', cor: '#a855f7' },
   { id: 'nao_fazer', nome: 'Não será feito assim', cor: '#ef4444' },
 ];
 
@@ -694,6 +696,7 @@ export default function Medicao() {
     const map: Record<MedicaoStatus, number> = {
       feito_pago: 0,
       feito_medir: 0,
+      feito_diferente: 0,
       pendente: 0,
       nao_fazer: 0,
     };
