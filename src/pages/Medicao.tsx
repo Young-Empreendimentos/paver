@@ -124,8 +124,11 @@ export default function Medicao() {
     | { tipo: 'excluir'; dados: Parameters<typeof createMedicao>[0] }
   >>([]);
   // ferramenta ativa: desenhar traço, preencher área (balde) ou desenhar linha auxiliar
-  const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset' | 'linha'>('desenho');
+  const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset' | 'linha' | 'selecionar'>('desenho');
   const [hoverLinha, setHoverLinha] = useState<{ x: number; y: number }[] | null>(null); // linha do projeto sob o cursor (modo Selecionar linha)
+  const [selId, setSelId] = useState<string | null>(null); // traço (medição) selecionado — liga mapa <-> lista de feitos
+  const [hoverMedId, setHoverMedId] = useState<string | null>(null); // traço sob o cursor no modo Selecionar
+  const selRowRef = useRef<HTMLDivElement | null>(null); // p/ rolar até a linha selecionada na lista
   const [auxSegs, setAuxSegs] = useState<{ x: number; y: number }[][]>([]); // linhas auxiliares salvas (%)
   const [auxDraft, setAuxDraft] = useState<{ x: number; y: number }[]>([]); // linha auxiliar em andamento (%)
   const [ortho, setOrtho] = useState(false); // trava H/V no desenho da linha auxiliar (igual AutoCAD); snap tem prioridade
@@ -405,6 +408,47 @@ export default function Medicao() {
     return best;
   };
 
+  // ponto dentro de um polígono (ray casting), em coords %
+  const pontoDentro = (p: { x: number; y: number }, poly: { x: number; y: number }[]) => {
+    let dentro = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+      if (((yi > p.y) !== (yj > p.y)) && p.x < ((xj - xi) * (p.y - yi)) / (yj - yi) + xi) dentro = !dentro;
+    }
+    return dentro;
+  };
+
+  // acha o traço (medição) mais próximo do clique — p/ selecionar e achar na lista
+  const medicaoMaisProxima = (p: { x: number; y: number }, rPx: number) => {
+    const { rw, rh } = rectWH();
+    const px = (p.x / 100) * rw, py = (p.y / 100) * rh;
+    let bestId: string | null = null;
+    let bd = rPx * rPx;
+    for (const m of medicoes) {
+      if (!statusVisivelDe(m.status)) continue; // só o que está visível no mapa
+      const pts = (m.pontos || []).map(dxfParaPct);
+      if (pts.length < 2) continue;
+      // clicou dentro de uma área pintada -> seleciona (último desenhado ganha)
+      if (m.tipo === 'area' && pts.length >= 3 && pontoDentro(p, pts)) { bd = 0; bestId = m.id; continue; }
+      const n = pts.length;
+      const segs = m.tipo === 'area' ? n : n - 1; // área fecha o contorno
+      for (let i = 0; i < segs; i++) {
+        const a = pts[i], b = pts[(i + 1) % n];
+        const ax = (a.x / 100) * rw, ay = (a.y / 100) * rh;
+        const bx = (b.x / 100) * rw, by = (b.y / 100) * rh;
+        const vx = bx - ax, vy = by - ay;
+        const len2 = vx * vx + vy * vy;
+        if (len2 < 1e-9) continue;
+        let t = ((px - ax) * vx + (py - ay) * vy) / len2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const qx = ax + t * vx, qy = ay + t * vy;
+        const dd = (qx - px) * (qx - px) + (qy - py) * (qy - py);
+        if (dd < bd) { bd = dd; bestId = m.id; }
+      }
+    }
+    return bestId;
+  };
+
   // snap unificado: 1) seus pontos, 2) vértice do projeto (se bem perto, p/ cantos),
   // 3) na linha do projeto (nearest), 4) vértice como último recurso.
   // Retorna o ponto e, se for um vértice do projeto, a polilinha/índice (pra seguir a borda).
@@ -497,9 +541,15 @@ export default function Medicao() {
       return;
     }
     setHoverPct(p);
-    // modo "Selecionar linha": destaca a linha do projeto sob o cursor (pra ver qual é)
+    // modo "Colorir ao selecionar": destaca a linha do projeto sob o cursor (pra ver qual é)
     if (tool === 'linha') {
       setHoverLinha(p ? nearestPolylinePts(p, 22) : null);
+      setSnapTarget(null);
+      return;
+    }
+    // modo "Selecionar": destaca o traço feito sob o cursor (pra achar na lista)
+    if (tool === 'selecionar') {
+      setHoverMedId(p ? medicaoMaisProxima(p, 20) : null);
       setSnapTarget(null);
       return;
     }
@@ -638,7 +688,10 @@ export default function Medicao() {
         comprimento: medirDxf(pontosDxf, tipo),
         created_by: user?.id ?? null,
       });
-      if (novo?.id) undoStackRef.current.push({ tipo: 'criar', id: novo.id }); // p/ o Ctrl+Z
+      if (novo?.id) {
+        undoStackRef.current.push({ tipo: 'criar', id: novo.id }); // p/ o Ctrl+Z
+        setSelId(novo.id); // destaca o número dele na lista de feitos
+      }
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
       setPontos([]);
       toast({ title: tipo === 'area' ? 'Área pintada' : 'Traço salvo' });
@@ -739,6 +792,14 @@ export default function Medicao() {
         return;
       }
       salvarTraco(sel, 'linha');
+      return;
+    }
+
+    // SELECIONAR: clica num traço feito p/ achar o número dele na lista (e poder excluir)
+    if (tool === 'selecionar') {
+      const id = medicaoMaisProxima(raw, 20);
+      setSelId(id);
+      if (!id) toast({ title: 'Clique em cima de um traço feito' });
       return;
     }
 
@@ -947,6 +1008,7 @@ export default function Medicao() {
           },
         });
       }
+      if (selId === id) setSelId(null);
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
       toast({ title: 'Traço removido', description: 'Ctrl+Z traz de volta.' });
     } catch (err: any) {
@@ -976,8 +1038,11 @@ export default function Medicao() {
     }
   };
 
-  // troca de obra/serviço zera o histórico de desfazer (só desfaz o que foi feito na visão atual)
-  useEffect(() => { undoStackRef.current = []; }, [obraId, sistema]);
+  // troca de obra/serviço zera o histórico de desfazer e a seleção (só vale na visão atual)
+  useEffect(() => { undoStackRef.current = []; setSelId(null); setHoverMedId(null); }, [obraId, sistema]);
+
+  // rola a lista de feitos até o traço selecionado
+  useEffect(() => { if (selId) selRowRef.current?.scrollIntoView({ block: 'nearest' }); }, [selId]);
 
   const mudarStatus = async (id: string, s: MedicaoStatus) => {
     try {
@@ -1225,13 +1290,14 @@ export default function Medicao() {
             {([
               ['desenho', 'Desenhar', 'Traçar linha/área ponto a ponto'],
               ['linha', 'Colorir ao selecionar', 'Clica numa linha do projeto e colore ela inteira (alinhado, pega todos os pontos)'],
+              ['selecionar', 'Selecionar', 'Clica num traço feito p/ achar o número dele na lista abaixo e poder excluir'],
               ['preencher', 'Preencher', 'Clica dentro de um espaço fechado e pinta a área (acha o contorno sozinho)'],
               ['aux', 'Linha aux', 'Desenhar linhas de apoio p/ fechar vãos antes de preencher (Enter finaliza)'],
               ['offset', 'Offset', 'Clica numa linha do projeto p/ criar uma paralela na distância do campo Dist'],
             ] as const).map(([id, label, tip]) => (
               <button
                 key={id}
-                onClick={() => { setTool(id); setPontos([]); setAuxDraft([]); setHoverLinha(null); lastBaseSnapRef.current = null; }}
+                onClick={() => { setTool(id); setPontos([]); setAuxDraft([]); setHoverLinha(null); setHoverMedId(null); lastBaseSnapRef.current = null; }}
                 className={`rounded-md px-2 py-1 text-xs font-medium transition ${tool === id ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
                 title={tip}
               >
@@ -1383,6 +1449,9 @@ export default function Medicao() {
             )}
             {tool === 'linha' && (
               <span className="ml-1 text-[11px] text-white/80">passe o mouse pra ver a linha e clique pra marcar ela inteira</span>
+            )}
+            {tool === 'selecionar' && (
+              <span className="ml-1 text-[11px] text-white/80">clique num traço feito pra achar o número dele na lista abaixo</span>
             )}
 
             {/* limpar linhas auxiliares (sempre que houver) */}
@@ -1590,6 +1659,31 @@ export default function Medicao() {
                       );
                     })}
 
+                    {/* destaque do traço selecionado (branco, forte) e do que está sob o cursor (branco, leve) */}
+                    {([['sel', selId], ['hov', hoverMedId]] as const).map(([k, id]) => {
+                      if (!id) return null;
+                      if (k === 'hov' && id === selId) return null; // não duplica
+                      const m = medicoes.find(x => x.id === id);
+                      if (!m || !statusVisivelDe(m.status)) return null;
+                      const pts = (m.pontos || []).map(dxfParaPct);
+                      if (pts.length < 2) return null;
+                      const forte = k === 'sel';
+                      const common = {
+                        points: pointsStr(pts),
+                        fill: 'none' as const,
+                        stroke: '#ffffff',
+                        strokeOpacity: forte ? 0.95 : 0.6,
+                        strokeLinejoin: 'round' as const,
+                        strokeLinecap: 'round' as const,
+                        vectorEffect: 'non-scaling-stroke' as const,
+                      };
+                      return m.tipo === 'area' ? (
+                        <polygon key={`hl-${k}`} {...common} strokeWidth={sw(forte ? 2.8 : 1.8)} />
+                      ) : (
+                        <polyline key={`hl-${k}`} {...common} strokeWidth={sw(forte ? 3.4 : 2.2)} />
+                      );
+                    })}
+
                     {/* linhas auxiliares (apoio p/ preencher) — laranja tracejado */}
                     {auxSegs.map((seg, i) =>
                       seg.length >= 2 ? (
@@ -1772,13 +1866,19 @@ export default function Medicao() {
             </p>
             <ScrollArea className="h-24">
               <div className="space-y-1 pr-2">
-                {medicoes.map((m, idx) => (
+                {medicoes.map((m, idx) => {
+                  const sel = m.id === selId;
+                  return (
                   <div
                     key={m.id}
-                    className="flex items-center gap-2 rounded px-2 py-1 text-xs hover:bg-muted/50"
+                    ref={sel ? selRowRef : undefined}
+                    onClick={() => setSelId(m.id)}
+                    className={`flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs ${
+                      sel ? 'bg-accent/15 ring-1 ring-accent' : 'hover:bg-muted/50'
+                    }`}
                   >
                     <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: statusCor(m.status) }} />
-                    <span className="w-6 text-muted-foreground">#{idx + 1}</span>
+                    <span className={`w-6 ${sel ? 'font-bold text-accent' : 'text-muted-foreground'}`}>#{idx + 1}</span>
                     <span className="w-24 font-semibold">
                       {fmt(Number(m.comprimento) || 0)} {m.tipo === 'area' ? 'm²' : 'm'}
                     </span>
@@ -1798,12 +1898,13 @@ export default function Medicao() {
                       variant="ghost"
                       size="icon"
                       className="ml-auto h-7 w-7 text-destructive"
-                      onClick={() => excluir(m.id)}
+                      onClick={e => { e.stopPropagation(); excluir(m.id); }}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </ScrollArea>
           </CardContent>
