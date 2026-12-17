@@ -121,7 +121,8 @@ export default function Medicao() {
   // ids dos traços/áreas criados NESTA sessão, p/ o Ctrl+Z desfazer o último
   const undoStackRef = useRef<string[]>([]);
   // ferramenta ativa: desenhar traço, preencher área (balde) ou desenhar linha auxiliar
-  const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset'>('desenho');
+  const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset' | 'linha'>('desenho');
+  const [hoverLinha, setHoverLinha] = useState<{ x: number; y: number }[] | null>(null); // linha do projeto sob o cursor (modo Selecionar linha)
   const [auxSegs, setAuxSegs] = useState<{ x: number; y: number }[][]>([]); // linhas auxiliares salvas (%)
   const [auxDraft, setAuxDraft] = useState<{ x: number; y: number }[]>([]); // linha auxiliar em andamento (%)
   const [ortho, setOrtho] = useState(false); // trava H/V no desenho da linha auxiliar (igual AutoCAD); snap tem prioridade
@@ -493,6 +494,12 @@ export default function Medicao() {
       return;
     }
     setHoverPct(p);
+    // modo "Selecionar linha": destaca a linha do projeto sob o cursor (pra ver qual é)
+    if (tool === 'linha') {
+      setHoverLinha(p ? nearestPolylinePts(p, 22) : null);
+      setSnapTarget(null);
+      return;
+    }
     setSnapTarget(p ? nearestSnap(p) : null);
   };
   const handleMouseUp = useCallback(() => {
@@ -718,6 +725,17 @@ export default function Medicao() {
     // OFFSET: cria uma paralela à linha clicada, do lado do cursor
     if (tool === 'offset') {
       offsetNoClique(raw);
+      return;
+    }
+
+    // SELECIONAR LINHA: marca a linha do projeto inteira (todos os pontos dela) de uma vez
+    if (tool === 'linha') {
+      const sel = nearestPolylinePts(raw, 22);
+      if (!sel || sel.length < 2) {
+        toast({ title: 'Clique em cima de uma linha do projeto', variant: 'destructive' });
+        return;
+      }
+      salvarTraco(sel, 'linha');
       return;
     }
 
@@ -1199,13 +1217,14 @@ export default function Medicao() {
             {/* seletor de ferramenta */}
             {([
               ['desenho', 'Desenhar', 'Traçar linha/área ponto a ponto'],
+              ['linha', 'Selecionar linha', 'Clica numa linha do projeto e marca ela inteira (alinhado, pega todos os pontos)'],
               ['preencher', 'Preencher', 'Clica dentro de um espaço fechado e pinta a área (acha o contorno sozinho)'],
               ['aux', 'Linha aux', 'Desenhar linhas de apoio p/ fechar vãos antes de preencher (Enter finaliza)'],
               ['offset', 'Offset', 'Clica numa linha do projeto p/ criar uma paralela na distância do campo Dist'],
             ] as const).map(([id, label, tip]) => (
               <button
                 key={id}
-                onClick={() => { setTool(id); setPontos([]); setAuxDraft([]); lastBaseSnapRef.current = null; }}
+                onClick={() => { setTool(id); setPontos([]); setAuxDraft([]); setHoverLinha(null); lastBaseSnapRef.current = null; }}
                 className={`rounded-md px-2 py-1 text-xs font-medium transition ${tool === id ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
                 title={tip}
               >
@@ -1354,6 +1373,9 @@ export default function Medicao() {
             )}
             {tool === 'offset' && (
               <span className="ml-1 text-[11px] text-white/80">clique numa linha; a paralela sai do lado do cursor</span>
+            )}
+            {tool === 'linha' && (
+              <span className="ml-1 text-[11px] text-white/80">passe o mouse pra ver a linha e clique pra marcar ela inteira</span>
             )}
 
             {/* limpar linhas auxiliares (sempre que houver) */}
@@ -1601,6 +1623,19 @@ export default function Medicao() {
                         vectorEffect="non-scaling-stroke"
                       />
                     ))}
+
+                    {/* SELECIONAR LINHA: destaca a linha do projeto sob o cursor */}
+                    {tool === 'linha' && hoverLinha && hoverLinha.length >= 2 && (
+                      <polyline
+                        points={pointsStr(hoverLinha)}
+                        fill="none"
+                        stroke={statusCor(statusSel)}
+                        strokeWidth={sw(3)}
+                        strokeOpacity={0.9}
+                        strokeLinejoin="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
 
                     {/* traço em andamento */}
                     {/* prévia da área (aparece quando há 3+ pontos — mostra o que vai pintar ao fechar) */}
