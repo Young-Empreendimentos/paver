@@ -1129,14 +1129,14 @@ export default function Medicao() {
           : 'flex h-[calc(100vh-3rem)] min-h-0 flex-col gap-2'
       }
     >
-      {/* barra superior: tudo em uma linha só */}
-      <div className={`flex items-center gap-2 shrink-0 ${apresentar ? 'text-white' : ''}`}>
-        <h1 className={`mr-1 text-base font-heading font-bold ${apresentar ? 'text-white' : ''}`}>
+      {/* barra superior: compacta, cabe tudo numa linha só */}
+      <div className={`flex flex-wrap items-center gap-1.5 shrink-0 ${apresentar ? 'text-white' : ''}`}>
+        <h1 className={`mr-0.5 text-sm font-heading font-bold ${apresentar ? 'text-white' : ''}`}>
           {apresentar ? 'Avanço da obra' : 'Medição'}
         </h1>
 
         <Select value={obraId} onValueChange={setObraId}>
-          <SelectTrigger className="h-9 w-48">
+          <SelectTrigger className={`h-8 w-40 text-xs ${apresentar ? 'border-white/30 bg-white/5 text-white' : ''}`}>
             <SelectValue placeholder="Obra" />
           </SelectTrigger>
           <SelectContent>
@@ -1149,7 +1149,7 @@ export default function Medicao() {
         </Select>
 
         <Select value={sistema} onValueChange={v => setSistema(v as MedicaoSistema)}>
-          <SelectTrigger className="h-9 w-44">
+          <SelectTrigger className={`h-8 w-36 text-xs ${apresentar ? 'border-white/30 bg-white/5 text-white' : ''}`}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -1165,7 +1165,7 @@ export default function Medicao() {
         {!apresentar && (
         <Popover>
           <PopoverTrigger asChild>
-            <Button variant="outline" size="icon" className="h-9 w-9" title="Escala (m por unidade do DXF)">
+            <Button variant="outline" size="icon" className="h-8 w-8" title="Escala (m por unidade do DXF)">
               <Ruler className="h-4 w-4" />
             </Button>
           </PopoverTrigger>
@@ -1190,7 +1190,7 @@ export default function Medicao() {
             <Button
               variant="outline"
               size="sm"
-              className="h-9"
+              className="h-8 text-xs"
               disabled={uploadingDxf || !obraId}
               onClick={() => document.getElementById('dxf-upload-input')?.click()}
             >
@@ -1215,14 +1215,14 @@ export default function Medicao() {
         )}
 
         {/* totais + filtro (clicar no chip mostra/esconde aquele status no mapa) */}
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex items-center gap-1">
           {STATUS_MARCAR.map(s => {
             const on = statusVisivel[s.id] ?? true;
             return (
               <button
                 key={s.id}
                 onClick={() => setStatusVisivel(v => ({ ...v, [s.id]: !on }))}
-                className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-body transition ${
+                className={`flex items-center gap-1.5 whitespace-nowrap rounded-md border px-1.5 py-1 text-xs font-body transition ${
                   apresentar ? 'border-white/25 text-white' : ''
                 } ${on ? '' : 'opacity-35 line-through'}`}
                 title={on ? `Ocultar "${s.nome}" no mapa` : `Mostrar "${s.nome}" no mapa`}
@@ -1236,14 +1236,29 @@ export default function Medicao() {
             );
           })}
 
+          {/* Destacar rede: toggle só dentro da apresentação (liga/desliga o realce) */}
+          {apresentar && (
+            <button
+              onClick={() => setDestacarRede(v => !v)}
+              className={`whitespace-nowrap rounded-md border px-2 py-1 text-xs transition ${
+                destacarRede
+                  ? 'bg-accent text-accent-foreground border-accent'
+                  : 'border-white/25 text-white hover:bg-white/10'
+              }`}
+              title="Escurece os lotes e realça a rede do serviço + o que foi feito"
+            >
+              Destacar rede
+            </button>
+          )}
+
           <Button
             variant={apresentar ? 'secondary' : 'default'}
             size="sm"
-            className="h-9"
+            className="h-8"
             onClick={() =>
               setApresentar(a => {
                 const n = !a;
-                setDestacarRede(n); // realça a rede só na apresentação
+                setDestacarRede(n); // entra na apresentação já com o realce ligado
                 return n;
               })
             }
