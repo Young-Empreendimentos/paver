@@ -109,7 +109,7 @@ export default function Medicao() {
   const [snapTarget, setSnapTarget] = useState<{ x: number; y: number } | null>(null);
   const [hoverPct, setHoverPct] = useState<{ x: number; y: number } | null>(null);
   const [snapOn, setSnapOn] = useState(true);
-  const [seguirBorda, setSeguirBorda] = useState(true);
+  const [seguirBorda, setSeguirBorda] = useState(false);
   const [distInput, setDistInput] = useState('');
   // qual vértice do projeto (polilinha, índice) foi o último ponto marcado — pra seguir a borda
   const lastBaseSnapRef = useRef<{ pl: number; i: number } | null>(null);
@@ -263,18 +263,35 @@ export default function Medicao() {
     return { x: ((e.clientX - rect.left) / rect.width) * 100, y: ((e.clientY - rect.top) / rect.height) * 100 };
   };
 
-  // acha o ponto mais próximo dentro do raio numa lista (em %)
+  // dimensões atuais (px) da área do mapa, pra medir distâncias de snap em px de tela reais
+  const rectWH = () => {
+    const rect = fittedRef.current?.getBoundingClientRect();
+    return { rw: rect?.width || 1, rh: rect?.height || 1 };
+  };
+  // distância² em PX DE TELA entre dois pontos dados em % (x usa largura, y usa altura)
+  const distPx2 = (
+    a: { x: number; y: number },
+    b: { x: number; y: number },
+    rw: number,
+    rh: number,
+  ) => {
+    const dx = ((a.x - b.x) / 100) * rw;
+    const dy = ((a.y - b.y) / 100) * rh;
+    return dx * dx + dy * dy;
+  };
+
+  // acha o ponto mais próximo dentro de um raio em px de tela
   const closestWithin = (
     p: { x: number; y: number },
     lista: { x: number; y: number }[],
-    r: number,
+    rPx: number,
+    rw: number,
+    rh: number,
   ) => {
     let best: { x: number; y: number } | null = null;
-    let bd = r * r;
+    let bd = rPx * rPx;
     for (const s of lista) {
-      const dx = s.x - p.x;
-      const dy = s.y - p.y;
-      const dd = dx * dx + dy * dy;
+      const dd = distPx2(s, p, rw, rh);
       if (dd < bd) {
         bd = dd;
         best = s;
@@ -285,34 +302,23 @@ export default function Medicao() {
 
   const nearestSnap = (p: { x: number; y: number }) => {
     if (!snapOn) return null;
-    // raio de snap em px de tela -> % do conteúdo (independe do zoom; usa o rect já escalado)
-    const rect = fittedRef.current?.getBoundingClientRect();
-    const pxParaPct = (px: number) =>
-      rect && rect.width ? (px / rect.width) * 100 : px / 20 / Math.max(zoom, 0.05);
+    const { rw, rh } = rectWH();
     // 1º prioriza os pontos das SUAS linhas (raio maior); depois os vértices do projeto
     return (
-      closestWithin(p, userSnapPoints, pxParaPct(28)) ?? closestWithin(p, snapPoints, pxParaPct(22))
+      closestWithin(p, userSnapPoints, 24, rw, rh) ?? closestWithin(p, snapPoints, 16, rw, rh)
     );
-  };
-
-  // raio de snap do projeto em % (mesmo cálculo do nearestSnap)
-  const snapRadiusPct = (px: number) => {
-    const rect = fittedRef.current?.getBoundingClientRect();
-    return rect && rect.width ? (px / rect.width) * 100 : px / 20 / Math.max(zoom, 0.05);
   };
 
   // acha o vértice do projeto mais próximo, com a polilinha e o índice (pra seguir a borda)
   const nearestBaseSnap = (p: { x: number; y: number }) => {
     if (!snapOn) return null;
-    const r = snapRadiusPct(22);
+    const { rw, rh } = rectWH();
     let best: { x: number; y: number; pl: number; i: number } | null = null;
-    let bd = r * r;
+    let bd = 16 * 16;
     for (let pl = 0; pl < geoPolysPct.length; pl++) {
       const arr = geoPolysPct[pl];
       for (let i = 0; i < arr.length; i++) {
-        const dx = arr[i].x - p.x;
-        const dy = arr[i].y - p.y;
-        const dd = dx * dx + dy * dy;
+        const dd = distPx2(arr[i], p, rw, rh);
         if (dd < bd) {
           bd = dd;
           best = { x: arr[i].x, y: arr[i].y, pl, i };
@@ -510,18 +516,15 @@ export default function Medicao() {
     if (!raw) return;
 
     // 1º prioriza SEUS pontos (fim de linha etc.); senão, vértice do projeto (com índice)
-    const userHit = snapOn ? closestWithin(raw, userSnapPoints, snapRadiusPct(28)) : null;
+    const { rw, rh } = rectWH();
+    const userHit = snapOn ? closestWithin(raw, userSnapPoints, 24, rw, rh) : null;
     const baseHit = userHit ? null : nearestBaseSnap(raw);
     const p = userHit ?? (baseHit ? { x: baseHit.x, y: baseHit.y } : raw);
 
-    // só fecha se o clique cair praticamente sobre o 1º ponto (tolerância pequena)
-    if (pontos.length >= 3) {
-      const closeThresh = ptRadius * 2.5;
-      const d = Math.hypot(p.x - pontos[0].x, p.y - pontos[0].y);
-      if (d < closeThresh) {
-        salvarTraco(pontos, 'area'); // fechou o contorno → pinta a área
-        return;
-      }
+    // só fecha se o clique cair praticamente sobre o 1º ponto (tolerância ~14px de tela)
+    if (pontos.length >= 3 && distPx2(p, pontos[0], rw, rh) < 14 * 14) {
+      salvarTraco(pontos, 'area'); // fechou o contorno → pinta a área
+      return;
     }
 
     // seguir a borda: se este ponto e o anterior caíram na MESMA linha do projeto,
@@ -1154,13 +1157,16 @@ export default function Medicao() {
                       const len = medirDxf([pctParaDxf(last), pctParaDxf(c)], 'linha');
                       return (
                         <div
-                          className="pointer-events-none absolute z-10 whitespace-nowrap rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow"
-                          style={{ left: `${c.x}%`, top: `${c.y}%`, transform: 'translate(12px, -150%)' }}
+                          className="pointer-events-none absolute z-10 whitespace-nowrap rounded bg-black/75 px-1 py-px text-[10px] font-semibold leading-none text-white"
+                          style={{
+                            left: `${c.x}%`,
+                            top: `${c.y}%`,
+                            // contra-escala o zoom do container -> tamanho fixo na tela, colado no cursor
+                            transform: `translate(10px, 8px) scale(${1 / Math.max(zoom, 0.05)})`,
+                            transformOrigin: 'left top',
+                          }}
                         >
                           {fmt(len)} m
-                          {pontos.length >= 2 && (
-                            <span className="text-white/60"> · total {fmt(medidaAtual)} {unidade}</span>
-                          )}
                         </div>
                       );
                     })()}
