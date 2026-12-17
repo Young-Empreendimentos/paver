@@ -255,15 +255,15 @@ export default function Medicao() {
     return { x: ((e.clientX - rect.left) / rect.width) * 100, y: ((e.clientY - rect.top) / rect.height) * 100 };
   };
 
-  const nearestSnap = (p: { x: number; y: number }) => {
-    if (!snapOn || snapPoints.length === 0) return null;
-    // raio de snap em px de tela -> % do conteúdo (independe do zoom; usa o rect já escalado)
-    const rect = fittedRef.current?.getBoundingClientRect();
-    const SNAP_PX = 22;
-    const r = rect && rect.width ? (SNAP_PX / rect.width) * 100 : 1.4 / Math.max(zoom, 0.05);
+  // acha o ponto mais próximo dentro do raio numa lista (em %)
+  const closestWithin = (
+    p: { x: number; y: number },
+    lista: { x: number; y: number }[],
+    r: number,
+  ) => {
     let best: { x: number; y: number } | null = null;
     let bd = r * r;
-    for (const s of snapPoints) {
+    for (const s of lista) {
       const dx = s.x - p.x;
       const dy = s.y - p.y;
       const dd = dx * dx + dy * dy;
@@ -273,6 +273,16 @@ export default function Medicao() {
       }
     }
     return best;
+  };
+
+  const nearestSnap = (p: { x: number; y: number }) => {
+    if (!snapOn) return null;
+    // raio de snap em px de tela -> % do conteúdo (independe do zoom; usa o rect já escalado)
+    const rect = fittedRef.current?.getBoundingClientRect();
+    const SNAP_PX = 16;
+    const r = rect && rect.width ? (SNAP_PX / rect.width) * 100 : 1.4 / Math.max(zoom, 0.05);
+    // 1º prioriza os pontos das SUAS linhas (medições salvas + traço em andamento)
+    return closestWithin(p, userSnapPoints, r) ?? closestWithin(p, snapPoints, r);
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
@@ -375,6 +385,14 @@ export default function Medicao() {
     }
     return pts;
   }, [geo, dxfData, viewBox, dxfParaPct]);
+
+  // pontos de snap das SUAS linhas (medições já salvas + traço em andamento), em %
+  const userSnapPoints = useMemo(() => {
+    const pts: { x: number; y: number }[] = [];
+    for (const m of medicoes) for (const pt of m.pontos || []) pts.push(dxfParaPct(pt));
+    for (const p of pontos) pts.push(p); // o traço atual já está em %
+    return pts;
+  }, [medicoes, pontos, dxfParaPct]);
 
   // ------- salvar / excluir -------
   const salvarTraco = async (pts: { x: number; y: number }[], tipo: 'linha' | 'area') => {
