@@ -33,6 +33,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 // ------- catálogos -------
 const SISTEMAS: { id: MedicaoSistema; nome: string; tipo: 'linha' | 'area' }[] = [
@@ -43,10 +44,17 @@ const SISTEMAS: { id: MedicaoSistema; nome: string; tipo: 'linha' | 'area' }[] =
   { id: 'pavimentacao', nome: 'Pavimentação (paver)', tipo: 'area' },
 ];
 
+// catálogo p/ cor/nome (inclui ids antigos p/ compatibilidade com registros já salvos)
 const STATUS: { id: MedicaoStatus; nome: string; cor: string }[] = [
-  { id: 'feito_pago', nome: 'Feito e pago', cor: '#15803d' },
-  { id: 'feito_medir', nome: 'Feito, falta medir', cor: '#4ade80' },
+  { id: 'feito_pago', nome: 'Feito', cor: '#16a34a' },
+  { id: 'feito_medir', nome: 'Feito', cor: '#16a34a' },
   { id: 'pendente', nome: 'Pendente', cor: '#eab308' },
+  { id: 'nao_fazer', nome: 'Não será feito assim', cor: '#ef4444' },
+];
+
+// só estas podem ser marcadas — "pendente" é simplesmente o que ainda não foi pintado
+const STATUS_MARCAR: { id: MedicaoStatus; nome: string; cor: string }[] = [
+  { id: 'feito_pago', nome: 'Feito', cor: '#16a34a' },
   { id: 'nao_fazer', nome: 'Não será feito assim', cor: '#ef4444' },
 ];
 
@@ -502,7 +510,7 @@ export default function Medicao() {
     }
   };
 
-  // ------- totais por status -------
+  // ------- totais por status (feito* é somado como "Feito") -------
   const totais = useMemo(() => {
     const map: Record<MedicaoStatus, number> = {
       feito_pago: 0,
@@ -510,7 +518,10 @@ export default function Medicao() {
       pendente: 0,
       nao_fazer: 0,
     };
-    for (const m of medicoes) map[m.status] += Number(m.comprimento) || 0;
+    for (const m of medicoes) {
+      const chave = m.status === 'feito_medir' ? 'feito_pago' : m.status;
+      map[chave as MedicaoStatus] = (map[chave as MedicaoStatus] || 0) + (Number(m.comprimento) || 0);
+    }
     return map;
   }, [medicoes]);
 
@@ -546,209 +557,103 @@ export default function Medicao() {
 
   return (
     <div className="flex h-[calc(100vh-3rem)] min-h-0 flex-col gap-2">
-      <div className="flex items-baseline gap-3 shrink-0">
-        <h1 className="text-lg font-heading font-bold">Medição (as-built visual)</h1>
-        <p className="hidden truncate text-xs text-muted-foreground font-body lg:block">
-          Pinte o que já foi executado por serviço — verde = feito, amarelo = pendente, vermelho = não será feito.
-        </p>
-      </div>
+      {/* barra superior: tudo em uma linha só */}
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <h1 className="mr-1 text-base font-heading font-bold">Medição</h1>
 
-      {/* seletores */}
-      <div className="flex flex-wrap items-end gap-3 shrink-0">
-        <div className="space-y-1">
-          <Label className="text-xs">Obra</Label>
-          <Select value={obraId} onValueChange={setObraId}>
-            <SelectTrigger className="w-56">
-              <SelectValue placeholder="Selecione a obra" />
-            </SelectTrigger>
-            <SelectContent>
-              {obras.map(o => (
-                <SelectItem key={o.id} value={o.id}>
-                  {o.nome}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        <Select value={obraId} onValueChange={setObraId}>
+          <SelectTrigger className="h-9 w-48">
+            <SelectValue placeholder="Obra" />
+          </SelectTrigger>
+          <SelectContent>
+            {obras.map(o => (
+              <SelectItem key={o.id} value={o.id}>
+                {o.nome}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
-        <div className="space-y-1">
-          <Label className="text-xs">Sistema</Label>
-          <Select value={sistema} onValueChange={v => setSistema(v as MedicaoSistema)}>
-            <SelectTrigger className="w-56">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {SISTEMAS.map(s => (
-                <SelectItem key={s.id} value={s.id}>
-                  {s.nome}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        <Select value={sistema} onValueChange={v => setSistema(v as MedicaoSistema)}>
+          <SelectTrigger className="h-9 w-44">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {SISTEMAS.map(s => (
+              <SelectItem key={s.id} value={s.id}>
+                {s.nome}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
-        <div className="space-y-1">
-          <Label className="text-xs flex items-center gap-1">
-            <Ruler className="h-3 w-3" /> Escala (m por unidade do DXF)
-          </Label>
-          <Input
-            type="number"
-            step="0.001"
-            value={escala}
-            onChange={e => salvarEscala(Number(e.target.value))}
-            className="w-44"
-          />
-        </div>
-
-        {isAdmin && !geo && (
-          <div className="space-y-1">
-            <Label className="text-xs">Planta deste serviço (DXF)</Label>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={uploadingDxf || !obraId}
-                onClick={() => document.getElementById('dxf-upload-input')?.click()}
-              >
-                {uploadingDxf ? (
-                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Layers className="mr-1 h-3.5 w-3.5" />
-                )}
-                {medicaoPlanta ? 'Trocar DXF' : 'Enviar DXF'}
-              </Button>
-              <input
-                id="dxf-upload-input"
-                type="file"
-                accept=".dxf"
-                className="hidden"
-                onChange={e => {
-                  handleUploadDxf(e.target.files?.[0]);
-                  e.currentTarget.value = '';
-                }}
-              />
-              <span className="text-[11px] text-muted-foreground">
-                {medicaoPlanta ? medicaoPlanta.nome || 'DXF próprio' : 'usando planta geral'}
-              </span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* totais */}
-      <div className="flex flex-wrap gap-2 shrink-0">
-        {STATUS.map(s => (
-          <div
-            key={s.id}
-            className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-body"
-          >
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: s.cor }} />
-            <span>{s.nome}</span>
-            <span className="font-semibold">
-              {fmt(totais[s.id])} {unidade}
-            </span>
-          </div>
-        ))}
-      </div>
-
-      {/* barra de desenho */}
-      <Card className="shrink-0">
-        <CardContent className="flex flex-wrap items-center gap-3 p-2">
-          <div className="flex items-center gap-2">
-            <Label className="text-xs">Marcar como</Label>
-            <Select value={statusSel} onValueChange={v => setStatusSel(v as MedicaoStatus)}>
-              <SelectTrigger className="w-48">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {STATUS.map(s => (
-                  <SelectItem key={s.id} value={s.id}>
-                    {s.nome}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* comando de distância (estilo AutoCAD) */}
-          <div className="flex items-center gap-1">
-            <Label className="text-xs">Dist (m)</Label>
+        {/* escala em popover (ícone) */}
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="outline" size="icon" className="h-9 w-9" title="Escala (m por unidade do DXF)">
+              <Ruler className="h-4 w-4" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-64">
+            <Label className="text-xs">Escala — metros por unidade do DXF</Label>
             <Input
               type="number"
-              step="0.1"
-              value={distInput}
-              onChange={e => setDistInput(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  aplicarDistancia();
-                }
-              }}
-              placeholder="ex: 20"
-              className="w-24"
-              disabled={pontos.length === 0}
-              title="Com um ponto marcado, aponte a direção com o mouse, digite a distância e Enter"
+              step="0.001"
+              value={escala}
+              onChange={e => salvarEscala(Number(e.target.value))}
+              className="mt-1"
             />
-          </div>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Calibra a conversão p/ metros e m². Ex.: 1 = 1 unidade do desenho equivale a 1 m.
+            </p>
+          </PopoverContent>
+        </Popover>
 
-          <div className="text-xs font-body">
-            {pontos.length > 0 ? (
-              <span>
-                {pontos.length} pt · <strong>{fmt(medidaAtual)} {unidade}</strong>
-              </span>
-            ) : (
-              <span
-                className="text-muted-foreground"
-                title="Clique p/ marcar · Esc cancela · Backspace apaga último · Enter finaliza · Alt+arrastar move"
-              >
-                Clique p/ marcar · Esc / Backspace / Enter
-              </span>
-            )}
-          </div>
-
-          <div className="ml-auto flex items-center gap-1.5">
-            <Button
-              variant={snapOn ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setSnapOn(v => !v)}
-              title="Grudar nos vértices do desenho (igual AutoCAD)"
-            >
-              Snap {snapOn ? 'on' : 'off'}
-            </Button>
+        {isAdmin && !geo && (
+          <>
             <Button
               variant="outline"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => setPontos(p => p.slice(0, -1))}
-              disabled={pontos.length === 0}
-              title="Desfazer último ponto (Backspace)"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant="outline"
-              size="icon"
-              className="h-8 w-8"
-              onClick={() => setPontos([])}
-              disabled={pontos.length === 0}
-              title="Cancelar (Esc)"
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant="secondary"
               size="sm"
-              onClick={() => salvarTraco(pontos, 'area')}
-              disabled={pontos.length < 3}
+              className="h-9"
+              disabled={uploadingDxf || !obraId}
+              onClick={() => document.getElementById('dxf-upload-input')?.click()}
             >
-              <Check className="mr-1 h-3.5 w-3.5" /> Fechar e pintar
+              {uploadingDxf ? (
+                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Layers className="mr-1 h-3.5 w-3.5" />
+              )}
+              {medicaoPlanta ? 'Trocar DXF' : 'Enviar DXF'}
             </Button>
-            <Button size="sm" onClick={finalizarTraco} disabled={pontos.length < (tipoAtual === 'area' ? 3 : 2)}>
-              <Check className="mr-1 h-3.5 w-3.5" /> Salvar
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+            <input
+              id="dxf-upload-input"
+              type="file"
+              accept=".dxf"
+              className="hidden"
+              onChange={e => {
+                handleUploadDxf(e.target.files?.[0]);
+                e.currentTarget.value = '';
+              }}
+            />
+          </>
+        )}
+
+        {/* totais (só os 2 marcáveis) */}
+        <div className="ml-auto flex items-center gap-1.5">
+          {STATUS_MARCAR.map(s => (
+            <div
+              key={s.id}
+              className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-body"
+            >
+              <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: s.cor }} />
+              <span className="hidden sm:inline">{s.nome}</span>
+              <span className="font-semibold">
+                {fmt(totais[s.id])} {unidade}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
 
       {/* canvas */}
       {!obraId ? (
@@ -778,6 +683,98 @@ export default function Medicao() {
           onWheel={handleWheel}
           onContextMenu={e => e.preventDefault()}
         >
+          {/* barra de desenho flutuante (sobre o mapa, estilo AutoCAD) */}
+          <div
+            className="absolute left-1/2 top-2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-black/60 px-2 py-1.5 text-white shadow-lg backdrop-blur"
+            onMouseDown={e => e.stopPropagation()}
+            onClick={e => e.stopPropagation()}
+            onWheel={e => e.stopPropagation()}
+          >
+            {STATUS_MARCAR.map(s => (
+              <button
+                key={s.id}
+                onClick={() => setStatusSel(s.id)}
+                className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
+                  statusSel === s.id ? 'ring-2 ring-white ring-offset-1 ring-offset-black/60' : 'opacity-75 hover:opacity-100'
+                }`}
+                style={{ backgroundColor: s.cor }}
+                title={`Marcar como ${s.nome}`}
+              >
+                <span className="h-2 w-2 rounded-full bg-white/90" />
+                {s.nome}
+              </button>
+            ))}
+
+            <div className="mx-0.5 h-5 w-px bg-white/20" />
+
+            <div className="flex items-center gap-1" title="Com 1 ponto marcado, aponte a direção com o mouse, digite a distância em metros e Enter">
+              <span className="text-[11px] text-white/70">Dist</span>
+              <Input
+                type="number"
+                step="0.1"
+                value={distInput}
+                onChange={e => setDistInput(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    aplicarDistancia();
+                  }
+                }}
+                placeholder="m"
+                className="h-7 w-16 border-white/20 bg-white/10 text-white placeholder:text-white/40"
+                disabled={pontos.length === 0}
+              />
+            </div>
+
+            <button
+              onClick={() => setSnapOn(v => !v)}
+              className={`rounded-md px-2 py-1 text-xs transition ${snapOn ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
+              title="Grudar nos vértices (igual AutoCAD)"
+            >
+              Snap {snapOn ? 'on' : 'off'}
+            </button>
+
+            <button
+              onClick={() => setPontos(p => p.slice(0, -1))}
+              disabled={pontos.length === 0}
+              className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
+              title="Desfazer último ponto (Backspace)"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => setPontos([])}
+              disabled={pontos.length === 0}
+              className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
+              title="Cancelar (Esc)"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              onClick={() => salvarTraco(pontos, 'area')}
+              disabled={pontos.length < 3}
+              className="flex items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-xs hover:bg-white/25 disabled:opacity-30"
+              title="Fechar o contorno e pintar a área"
+            >
+              <Check className="h-3.5 w-3.5" /> Fechar e pintar
+            </button>
+            <button
+              onClick={finalizarTraco}
+              disabled={pontos.length < (tipoAtual === 'area' ? 3 : 2)}
+              className="flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-400 disabled:opacity-30"
+              title="Salvar o traço"
+            >
+              <Check className="h-3.5 w-3.5" /> Salvar
+            </button>
+
+            {pontos.length > 0 && (
+              <span className="ml-1 text-[11px] text-white/80">
+                {pontos.length} pt · <strong>{fmt(medidaAtual)} {unidade}</strong>
+              </span>
+            )}
+          </div>
+
           {/* zoom (overlay no canto do mapa) */}
           <div className="absolute bottom-2 left-2 z-10 flex items-center gap-0.5 rounded-md border border-white/15 bg-black/40 p-0.5 backdrop-blur">
             <Button
@@ -1036,12 +1033,12 @@ export default function Medicao() {
                     </span>
                     <Select value={m.status} onValueChange={v => mudarStatus(m.id, v as MedicaoStatus)}>
                       <SelectTrigger className="h-7 w-44 text-xs">
-                        <SelectValue />
+                        <SelectValue placeholder={statusNome(m.status)} />
                       </SelectTrigger>
                       <SelectContent>
-                        {STATUS.map(s => (
+                        {STATUS_MARCAR.map(s => (
                           <SelectItem key={s.id} value={s.id} className="text-xs">
-                            {statusNome(s.id)}
+                            {s.nome}
                           </SelectItem>
                         ))}
                       </SelectContent>
