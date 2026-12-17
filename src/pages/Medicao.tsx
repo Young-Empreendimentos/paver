@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import DxfParser from 'dxf-parser';
 import { Loader2, ZoomIn, ZoomOut, RotateCcw, Trash2, Undo2, Check, X, Ruler, Layers, Eye, EyeOff } from 'lucide-react';
 import { parseDxfToSvg, DxfSvgData, DxfLayer } from '@/lib/dxfRenderer';
+import { preencherArea } from '@/lib/boundaryFill';
 import {
   fetchObras,
   fetchPlantas,
@@ -115,6 +116,10 @@ export default function Medicao() {
   const [distInput, setDistInput] = useState('');
   // qual vértice do projeto (polilinha, índice) foi o último ponto marcado — pra seguir a borda
   const lastBaseSnapRef = useRef<{ pl: number; i: number } | null>(null);
+  // ferramenta ativa: desenhar traço, preencher área (balde) ou desenhar linha auxiliar
+  const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset'>('desenho');
+  const [auxSegs, setAuxSegs] = useState<{ x: number; y: number }[][]>([]); // linhas auxiliares salvas (%)
+  const [auxDraft, setAuxDraft] = useState<{ x: number; y: number }[]>([]); // linha auxiliar em andamento (%)
 
   const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
 
@@ -332,6 +337,32 @@ export default function Medicao() {
           bd = dd;
           best = { x: (qx / rw) * 100, y: (qy / rh) * 100 };
         }
+      }
+    }
+    return best;
+  };
+
+  // índice da polilinha do projeto mais próxima do clique (projeção em segmentos),
+  // independente do snap — usado pelo OFFSET
+  const nearestPolylineIdx = (p: { x: number; y: number }, rPx: number) => {
+    const { rw, rh } = rectWH();
+    const px = (p.x / 100) * rw;
+    const py = (p.y / 100) * rh;
+    let best = -1;
+    let bd = rPx * rPx;
+    for (let pl = 0; pl < geoPolysPct.length; pl++) {
+      const arr = geoPolysPct[pl];
+      for (let i = 0; i + 1 < arr.length; i++) {
+        const ax = (arr[i].x / 100) * rw, ay = (arr[i].y / 100) * rh;
+        const bx = (arr[i + 1].x / 100) * rw, by = (arr[i + 1].y / 100) * rh;
+        const vx = bx - ax, vy = by - ay;
+        const len2 = vx * vx + vy * vy;
+        if (len2 < 1e-9) continue;
+        let t = ((px - ax) * vx + (py - ay) * vy) / len2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const qx = ax + t * vx, qy = ay + t * vy;
+        const dd = (qx - px) * (qx - px) + (qy - py) * (qy - py);
+        if (dd < bd) { bd = dd; best = pl; }
       }
     }
     return best;
@@ -556,11 +587,61 @@ export default function Medicao() {
     setPontos(p => p.slice(0, -1));
   };
 
+  // converte % -> coords geo (iguais às do viewBox/polylines)
+  const pctParaGeo = (p: { x: number; y: number }): [number, number] => {
+    const g = pctParaDxf(p);
+    return [g.x, g.y];
+  };
+
+  // BALDE: clica dentro de um espaço fechado -> acha o contorno (projeto + linhas aux) e pinta
+  const preencherNoClique = (raw: { x: number; y: number }) => {
+    if (!geo || !viewBox) {
+      toast({ title: 'Preencher precisa do mapa limpo', description: 'Esta obra ainda não tem geometria.', variant: 'destructive' });
+      return;
+    }
+    const click = pctParaDxf(raw);
+    const paredes = geo.polylines.map(pl => pl.p);
+    const aux = [...auxSegs, ...(auxDraft.length >= 2 ? [auxDraft] : [])].map(seg => seg.map(pctParaGeo));
+    const res = preencherArea({ polylines: paredes, aux, viewBox, click: { x: click.x, y: click.y } });
+    if (!res.ok) {
+      toast({
+        title: res.motivo === 'aberto' ? 'Área não fechada' : 'Nada pra preencher aqui',
+        description:
+          res.motivo === 'aberto'
+            ? 'O espaço tem abertura. Use a ferramenta "Linha aux" pra fechar o vão e tente de novo.'
+            : 'Clique dentro de um espaço cercado por linhas.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    const outlinePct = res.outline.map(([x, y]) => dxfParaPct({ x, y }));
+    salvarTraco(outlinePct, 'area');
+  };
+
   // clique na planta: usa o vértice com snap (igual AutoCAD); fecha e pinta só ao clicar EM CIMA do 1º ponto
   const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (isPanning) return;
     const raw = clientToPct(e);
     if (!raw) return;
+
+    // BALDE (preencher área): 1 clique dentro do espaço
+    if (tool === 'preencher') {
+      preencherNoClique(raw);
+      return;
+    }
+
+    // LINHA AUXILIAR: acumula pontos (com snap) numa linha temporária
+    if (tool === 'aux') {
+      const ps = computeSnap(raw).pt ?? raw;
+      setAuxDraft(prev => [...prev, ps]);
+      return;
+    }
+
+    // OFFSET: cria uma paralela à linha clicada, do lado do cursor
+    if (tool === 'offset') {
+      offsetNoClique(raw);
+      return;
+    }
 
     // snap unificado (seus pontos / vértice / na linha do projeto)
     const { rw, rh } = rectWH();
@@ -589,6 +670,58 @@ export default function Medicao() {
 
     lastBaseSnapRef.current = baseHit ? { pl: baseHit.pl, i: baseHit.i } : null;
     setPontos(prev => [...prev, ...intermediarios, p]);
+  };
+
+  // linhas auxiliares (pra fechar vãos antes de preencher)
+  const finalizarAux = () => {
+    setAuxSegs(prev => (auxDraft.length >= 2 ? [...prev, auxDraft] : prev));
+    setAuxDraft([]);
+  };
+  const limparAux = () => {
+    setAuxSegs([]);
+    setAuxDraft([]);
+  };
+
+  // OFFSET: cria uma linha auxiliar paralela a uma linha do projeto, a uma distância (em metros),
+  // do lado onde está o cursor. Usa o campo "Dist".
+  const offsetNoClique = (raw: { x: number; y: number }) => {
+    const dMeters = parseFloat(distInput.replace(',', '.'));
+    if (!dMeters || dMeters <= 0) {
+      toast({ title: 'Informe a distância', description: 'Digite a distância (m) no campo "Dist" antes de dar o offset.', variant: 'destructive' });
+      return;
+    }
+    const plIdx = nearestPolylineIdx(raw, 24);
+    if (plIdx < 0) {
+      toast({ title: 'Clique em cima de uma linha do projeto', variant: 'destructive' });
+      return;
+    }
+    const d = dMeters / (escala || 1); // metros -> unidades geo
+    const pts = geoPolysPct[plIdx].map(pctParaGeo); // [[x,y],...] em coords geo
+    if (pts.length < 2) return;
+    const cursor = pctParaDxf(raw);
+
+    // normal unitária de cada vértice (média das normais dos segmentos vizinhos)
+    const segNormal = (a: number[], b: number[]) => {
+      const tx = b[0] - a[0], ty = b[1] - a[1];
+      const l = Math.hypot(tx, ty) || 1;
+      return [-ty / l, tx / l];
+    };
+    const normals: number[][] = pts.map((_, i) => {
+      const nPrev = i > 0 ? segNormal(pts[i - 1], pts[i]) : null;
+      const nNext = i < pts.length - 1 ? segNormal(pts[i], pts[i + 1]) : null;
+      const nx = (nPrev?.[0] ?? 0) + (nNext?.[0] ?? 0);
+      const ny = (nPrev?.[1] ?? 0) + (nNext?.[1] ?? 0);
+      const l = Math.hypot(nx, ny) || 1;
+      return [nx / l, ny / l];
+    });
+
+    // lado: sinal pela 1ª aresta (normal · (cursor - ponto))
+    const n0 = segNormal(pts[0], pts[1]);
+    const lado = Math.sign(n0[0] * (cursor.x - pts[0][0]) + n0[1] * (cursor.y - pts[0][1])) || 1;
+
+    const paralela = pts.map((p, i) => dxfParaPct({ x: p[0] + normals[i][0] * d * lado, y: p[1] + normals[i][1] * d * lado }));
+    setAuxSegs(prev => [...prev, paralela]);
+    toast({ title: 'Linha paralela criada', description: `Offset de ${fmt(dMeters)} m — já entra no preencher.` });
   };
 
   // comando de distância: a direção vem dos 2 ÚLTIMOS pontos clicados; o valor digitado
@@ -636,6 +769,13 @@ export default function Medicao() {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      // ferramenta linha auxiliar tem seus próprios atalhos
+      if (tool === 'aux') {
+        if (e.key === 'Escape') setAuxDraft([]);
+        else if (!typing && e.key === 'Backspace') { e.preventDefault(); setAuxDraft(p => p.slice(0, -1)); }
+        else if (!typing && e.key === 'Enter') finalizarAux();
+        return;
+      }
       if (e.key === 'Escape') {
         setPontos([]);
         setDistInput('');
@@ -648,7 +788,7 @@ export default function Medicao() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [pontos, tipoAtual]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pontos, tipoAtual, tool, auxDraft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const excluir = async (id: string) => {
     try {
@@ -872,6 +1012,26 @@ export default function Medicao() {
             onClick={e => e.stopPropagation()}
             onWheel={e => e.stopPropagation()}
           >
+            {/* seletor de ferramenta */}
+            {([
+              ['desenho', 'Desenhar', 'Traçar linha/área ponto a ponto'],
+              ['preencher', 'Preencher', 'Clica dentro de um espaço fechado e pinta a área (acha o contorno sozinho)'],
+              ['aux', 'Linha aux', 'Desenhar linhas de apoio p/ fechar vãos antes de preencher (Enter finaliza)'],
+              ['offset', 'Offset', 'Clica numa linha do projeto p/ criar uma paralela na distância do campo Dist'],
+            ] as const).map(([id, label, tip]) => (
+              <button
+                key={id}
+                onClick={() => { setTool(id); setPontos([]); setAuxDraft([]); lastBaseSnapRef.current = null; }}
+                className={`rounded-md px-2 py-1 text-xs font-medium transition ${tool === id ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
+                title={tip}
+              >
+                {label}
+              </button>
+            ))}
+
+            <div className="mx-0.5 h-5 w-px bg-white/20" />
+
+            {/* status aplicado ao que for pintado */}
             {STATUS_MARCAR.map(s => (
               <button
                 key={s.id}
@@ -889,78 +1049,131 @@ export default function Medicao() {
 
             <div className="mx-0.5 h-5 w-px bg-white/20" />
 
-            <div className="flex items-center gap-1" title="Com 1 ponto marcado, aponte a direção com o mouse, digite a distância em metros e Enter">
-              <span className="text-[11px] text-white/70">Dist</span>
-              <Input
-                type="number"
-                step="0.1"
-                value={distInput}
-                onChange={e => setDistInput(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    aplicarDistancia();
-                  }
-                }}
-                placeholder="m"
-                className="h-7 w-16 border-white/20 bg-white/10 text-white placeholder:text-white/40"
-                disabled={pontos.length === 0}
-              />
-            </div>
+            {/* Dist: usado no desenho (comando de distância) e no offset (distância da paralela) */}
+            {(tool === 'desenho' || tool === 'offset') && (
+              <div
+                className="flex items-center gap-1"
+                title={tool === 'offset' ? 'Distância (m) da linha paralela' : 'Com 1+ pontos, digite a distância (m) e Enter p/ fixar o trecho'}
+              >
+                <span className="text-[11px] text-white/70">Dist</span>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={distInput}
+                  onChange={e => setDistInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && tool === 'desenho') {
+                      e.preventDefault();
+                      aplicarDistancia();
+                    }
+                  }}
+                  placeholder="m"
+                  className="h-7 w-16 border-white/20 bg-white/10 text-white placeholder:text-white/40"
+                  disabled={tool === 'desenho' && pontos.length === 0}
+                />
+              </div>
+            )}
 
-            <button
-              onClick={() => setSnapOn(v => !v)}
-              className={`rounded-md px-2 py-1 text-xs transition ${snapOn ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
-              title="Grudar nos vértices (igual AutoCAD)"
-            >
-              Snap {snapOn ? 'on' : 'off'}
-            </button>
-            <button
-              onClick={() => setSeguirBorda(v => !v)}
-              className={`rounded-md px-2 py-1 text-xs transition ${seguirBorda ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
-              title="Acompanhar a curva do projeto entre 2 pontos na mesma linha (não corta a rótula)"
-            >
-              Seguir borda {seguirBorda ? 'on' : 'off'}
-            </button>
+            {(tool === 'desenho' || tool === 'aux') && (
+              <button
+                onClick={() => setSnapOn(v => !v)}
+                className={`rounded-md px-2 py-1 text-xs transition ${snapOn ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
+                title="Grudar nos vértices (igual AutoCAD)"
+              >
+                Snap {snapOn ? 'on' : 'off'}
+              </button>
+            )}
 
-            <button
-              onClick={desfazerPonto}
-              disabled={pontos.length === 0}
-              className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
-              title="Desfazer último ponto (Backspace)"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() => setPontos([])}
-              disabled={pontos.length === 0}
-              className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
-              title="Cancelar (Esc)"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            {/* DESENHO */}
+            {tool === 'desenho' && (
+              <>
+                <button
+                  onClick={() => setSeguirBorda(v => !v)}
+                  className={`rounded-md px-2 py-1 text-xs transition ${seguirBorda ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
+                  title="Acompanhar a curva do projeto entre 2 pontos na mesma linha (não corta a rótula)"
+                >
+                  Seguir borda {seguirBorda ? 'on' : 'off'}
+                </button>
+                <button
+                  onClick={desfazerPonto}
+                  disabled={pontos.length === 0}
+                  className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
+                  title="Desfazer último ponto (Backspace)"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => setPontos([])}
+                  disabled={pontos.length === 0}
+                  className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
+                  title="Cancelar (Esc)"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => salvarTraco(pontos, 'area')}
+                  disabled={pontos.length < 3}
+                  className="flex items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-xs hover:bg-white/25 disabled:opacity-30"
+                  title="Fechar o contorno e pintar a área"
+                >
+                  <Check className="h-3.5 w-3.5" /> Fechar e pintar
+                </button>
+                <button
+                  onClick={finalizarTraco}
+                  disabled={pontos.length < (tipoAtual === 'area' ? 3 : 2)}
+                  className="flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-400 disabled:opacity-30"
+                  title="Salvar o traço"
+                >
+                  <Check className="h-3.5 w-3.5" /> Salvar
+                </button>
+                {pontos.length > 0 && (
+                  <span className="ml-1 text-[11px] text-white/80">
+                    {pontos.length} pt · <strong>{fmt(medidaAtual)} {unidade}</strong>
+                  </span>
+                )}
+              </>
+            )}
 
-            <button
-              onClick={() => salvarTraco(pontos, 'area')}
-              disabled={pontos.length < 3}
-              className="flex items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-xs hover:bg-white/25 disabled:opacity-30"
-              title="Fechar o contorno e pintar a área"
-            >
-              <Check className="h-3.5 w-3.5" /> Fechar e pintar
-            </button>
-            <button
-              onClick={finalizarTraco}
-              disabled={pontos.length < (tipoAtual === 'area' ? 3 : 2)}
-              className="flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-400 disabled:opacity-30"
-              title="Salvar o traço"
-            >
-              <Check className="h-3.5 w-3.5" /> Salvar
-            </button>
+            {/* LINHA AUXILIAR */}
+            {tool === 'aux' && (
+              <>
+                <button
+                  onClick={() => setAuxDraft(p => p.slice(0, -1))}
+                  disabled={auxDraft.length === 0}
+                  className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
+                  title="Desfazer último ponto (Backspace)"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={finalizarAux}
+                  disabled={auxDraft.length < 2}
+                  className="flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-400 disabled:opacity-30"
+                  title="Finalizar esta linha auxiliar (Enter)"
+                >
+                  <Check className="h-3.5 w-3.5" /> Finalizar linha
+                </button>
+                <span className="ml-1 text-[11px] text-white/70">clique p/ adicionar pontos</span>
+              </>
+            )}
 
-            {pontos.length > 0 && (
-              <span className="ml-1 text-[11px] text-white/80">
-                {pontos.length} pt · <strong>{fmt(medidaAtual)} {unidade}</strong>
-              </span>
+            {/* PREENCHER / OFFSET: dica */}
+            {tool === 'preencher' && (
+              <span className="ml-1 text-[11px] text-white/80">clique dentro de um espaço fechado p/ pintar</span>
+            )}
+            {tool === 'offset' && (
+              <span className="ml-1 text-[11px] text-white/80">clique numa linha; a paralela sai do lado do cursor</span>
+            )}
+
+            {/* limpar linhas auxiliares (sempre que houver) */}
+            {(auxSegs.length > 0 || auxDraft.length > 0) && (
+              <button
+                onClick={limparAux}
+                className="rounded-md bg-amber-500/80 px-2 py-1 text-xs text-black hover:bg-amber-400"
+                title="Apagar todas as linhas auxiliares"
+              >
+                Limpar aux ({auxSegs.length})
+              </button>
             )}
           </div>
 
@@ -1131,6 +1344,54 @@ export default function Medicao() {
                         />
                       );
                     })}
+
+                    {/* linhas auxiliares (apoio p/ preencher) — laranja tracejado */}
+                    {auxSegs.map((seg, i) =>
+                      seg.length >= 2 ? (
+                        <polyline
+                          key={`aux-${i}`}
+                          points={pointsStr(seg)}
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth={sw(0.9)}
+                          strokeDasharray={`${sw(1.2)} ${sw(0.8)}`}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      ) : null,
+                    )}
+                    {auxDraft.length >= 2 && (
+                      <polyline
+                        points={pointsStr(auxDraft)}
+                        fill="none"
+                        stroke="#fbbf24"
+                        strokeWidth={sw(0.9)}
+                        strokeDasharray={`${sw(1.2)} ${sw(0.8)}`}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                    {tool === 'aux' && auxDraft.length > 0 && (snapTarget ?? hoverPct) && (
+                      <line
+                        x1={auxDraft[auxDraft.length - 1].x}
+                        y1={auxDraft[auxDraft.length - 1].y}
+                        x2={(snapTarget ?? hoverPct)!.x}
+                        y2={(snapTarget ?? hoverPct)!.y}
+                        stroke="#fbbf24"
+                        strokeWidth={sw(0.7)}
+                        strokeDasharray={`${sw(0.7)} ${sw(0.7)}`}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                    {auxDraft.map((p, i) => (
+                      <rect
+                        key={`auxp-${i}`}
+                        x={p.x - ptRadius}
+                        y={p.y - ptRadius}
+                        width={ptRadius * 2}
+                        height={ptRadius * 2}
+                        fill="#fbbf24"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
 
                     {/* traço em andamento */}
                     {/* prévia da área (aparece quando há 3+ pontos — mostra o que vai pintar ao fechar) */}
