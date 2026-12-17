@@ -118,8 +118,11 @@ export default function Medicao() {
   const [distInput, setDistInput] = useState('');
   // qual vértice do projeto (polilinha, índice) foi o último ponto marcado — pra seguir a borda
   const lastBaseSnapRef = useRef<{ pl: number; i: number } | null>(null);
-  // ids dos traços/áreas criados NESTA sessão, p/ o Ctrl+Z desfazer o último
-  const undoStackRef = useRef<string[]>([]);
+  // histórico de ações NESTA sessão p/ o Ctrl+Z: 'criar' (desfaz = apaga) e 'excluir' (desfaz = recria)
+  const undoStackRef = useRef<Array<
+    | { tipo: 'criar'; id: string }
+    | { tipo: 'excluir'; dados: Parameters<typeof createMedicao>[0] }
+  >>([]);
   // ferramenta ativa: desenhar traço, preencher área (balde) ou desenhar linha auxiliar
   const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset' | 'linha'>('desenho');
   const [hoverLinha, setHoverLinha] = useState<{ x: number; y: number }[] | null>(null); // linha do projeto sob o cursor (modo Selecionar linha)
@@ -635,7 +638,7 @@ export default function Medicao() {
         comprimento: medirDxf(pontosDxf, tipo),
         created_by: user?.id ?? null,
       });
-      if (novo?.id) undoStackRef.current.push(novo.id); // p/ o Ctrl+Z
+      if (novo?.id) undoStackRef.current.push({ tipo: 'criar', id: novo.id }); // p/ o Ctrl+Z
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
       setPontos([]);
       toast({ title: tipo === 'area' ? 'Área pintada' : 'Traço salvo' });
@@ -924,28 +927,51 @@ export default function Medicao() {
   }, [pontos, tipoAtual, tool, auxDraft, obraId, sistema, apresentar]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const excluir = async (id: string) => {
+    // guarda os dados antes de apagar, p/ o Ctrl+Z poder recriar
+    const m = medicoes.find(x => x.id === id);
     try {
       await deleteMedicao(id);
+      if (m) {
+        undoStackRef.current.push({
+          tipo: 'excluir',
+          dados: {
+            obra_id: m.obra_id,
+            planta_id: m.planta_id,
+            sistema: m.sistema,
+            status: m.status,
+            tipo: m.tipo,
+            pontos: m.pontos,
+            comprimento: m.comprimento,
+            descricao: m.descricao ?? null,
+            created_by: m.created_by ?? null,
+          },
+        });
+      }
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
-      toast({ title: 'Traço removido' });
+      toast({ title: 'Traço removido', description: 'Ctrl+Z traz de volta.' });
     } catch (err: any) {
       toast({ title: 'Erro', description: err.message, variant: 'destructive' });
     }
   };
 
   // Ctrl+Z: desfaz a última ação — 1) ponto em andamento, 2) linha aux em andamento,
-  // 3) último traço/área criado nesta sessão (remove do banco).
+  // 3) última ação no banco desta sessão: se foi criar, apaga; se foi excluir, recria.
   const desfazerUltimo = async () => {
     if (pontos.length > 0) { desfazerPonto(); return; }
     if (auxDraft.length > 0) { setAuxDraft(p => p.slice(0, -1)); return; }
-    const id = undoStackRef.current.pop();
-    if (!id) { toast({ title: 'Nada para desfazer' }); return; }
+    const acao = undoStackRef.current.pop();
+    if (!acao) { toast({ title: 'Nada para desfazer' }); return; }
     try {
-      await deleteMedicao(id);
+      if (acao.tipo === 'criar') {
+        await deleteMedicao(acao.id);
+        toast({ title: 'Desfeito', description: 'Último traço removido.' });
+      } else {
+        await createMedicao(acao.dados);
+        toast({ title: 'Desfeito', description: 'Exclusão desfeita — traço de volta.' });
+      }
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
-      toast({ title: 'Desfeito', description: 'Último traço removido.' });
     } catch (err: any) {
-      undoStackRef.current.push(id); // falhou → devolve pra pilha
+      undoStackRef.current.push(acao); // falhou → devolve pra pilha
       toast({ title: 'Erro ao desfazer', description: err.message, variant: 'destructive' });
     }
   };
