@@ -109,7 +109,10 @@ export default function Medicao() {
   const [snapTarget, setSnapTarget] = useState<{ x: number; y: number } | null>(null);
   const [hoverPct, setHoverPct] = useState<{ x: number; y: number } | null>(null);
   const [snapOn, setSnapOn] = useState(true);
+  const [seguirBorda, setSeguirBorda] = useState(true);
   const [distInput, setDistInput] = useState('');
+  // qual vértice do projeto (polilinha, índice) foi o último ponto marcado — pra seguir a borda
+  const lastBaseSnapRef = useRef<{ pl: number; i: number } | null>(null);
 
   const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
 
@@ -235,6 +238,11 @@ export default function Medicao() {
     setPontos([]);
   }, [sistema, obraId]);
 
+  // zera a referência de "seguir borda" quando não há mais pontos
+  useEffect(() => {
+    if (pontos.length === 0) lastBaseSnapRef.current = null;
+  }, [pontos.length]);
+
   // ------- pan / zoom -------
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
@@ -279,10 +287,65 @@ export default function Medicao() {
     if (!snapOn) return null;
     // raio de snap em px de tela -> % do conteúdo (independe do zoom; usa o rect já escalado)
     const rect = fittedRef.current?.getBoundingClientRect();
-    const SNAP_PX = 16;
-    const r = rect && rect.width ? (SNAP_PX / rect.width) * 100 : 1.4 / Math.max(zoom, 0.05);
-    // 1º prioriza os pontos das SUAS linhas (medições salvas + traço em andamento)
-    return closestWithin(p, userSnapPoints, r) ?? closestWithin(p, snapPoints, r);
+    const pxParaPct = (px: number) =>
+      rect && rect.width ? (px / rect.width) * 100 : px / 20 / Math.max(zoom, 0.05);
+    // 1º prioriza os pontos das SUAS linhas (raio maior); depois os vértices do projeto
+    return (
+      closestWithin(p, userSnapPoints, pxParaPct(28)) ?? closestWithin(p, snapPoints, pxParaPct(22))
+    );
+  };
+
+  // raio de snap do projeto em % (mesmo cálculo do nearestSnap)
+  const snapRadiusPct = (px: number) => {
+    const rect = fittedRef.current?.getBoundingClientRect();
+    return rect && rect.width ? (px / rect.width) * 100 : px / 20 / Math.max(zoom, 0.05);
+  };
+
+  // acha o vértice do projeto mais próximo, com a polilinha e o índice (pra seguir a borda)
+  const nearestBaseSnap = (p: { x: number; y: number }) => {
+    if (!snapOn) return null;
+    const r = snapRadiusPct(22);
+    let best: { x: number; y: number; pl: number; i: number } | null = null;
+    let bd = r * r;
+    for (let pl = 0; pl < geoPolysPct.length; pl++) {
+      const arr = geoPolysPct[pl];
+      for (let i = 0; i < arr.length; i++) {
+        const dx = arr[i].x - p.x;
+        const dy = arr[i].y - p.y;
+        const dd = dx * dx + dy * dy;
+        if (dd < bd) {
+          bd = dd;
+          best = { x: arr[i].x, y: arr[i].y, pl, i };
+        }
+      }
+    }
+    return best;
+  };
+
+  // vértices da polilinha ENTRE os índices i e j (exclusivos), pelo caminho mais curto
+  const caminhoNaBorda = (plIdx: number, i: number, j: number) => {
+    const arr = geoPolysPct[plIdx];
+    if (!arr || i === j) return [] as { x: number; y: number }[];
+    const n = arr.length;
+    const fechada = n > 2 && Math.hypot(arr[0].x - arr[n - 1].x, arr[0].y - arr[n - 1].y) < 0.01;
+    const out: { x: number; y: number }[] = [];
+    const MAX = 2000; // trava de segurança
+    if (fechada) {
+      const ring = n - 1; // ignora o vértice duplicado do fechamento
+      const fwd = ((j - i) % ring + ring) % ring;
+      const bwd = ring - fwd;
+      if (Math.min(fwd, bwd) > MAX) return [];
+      if (fwd <= bwd) {
+        for (let k = 1; k < fwd; k++) out.push(arr[(i + k) % ring]);
+      } else {
+        for (let k = 1; k < bwd; k++) out.push(arr[((i - k) % ring + ring) % ring]);
+      }
+    } else {
+      if (Math.abs(j - i) > MAX) return [];
+      if (i < j) for (let k = i + 1; k < j; k++) out.push(arr[k]);
+      else for (let k = i - 1; k > j; k--) out.push(arr[k]);
+    }
+    return out;
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
@@ -361,30 +424,36 @@ export default function Medicao() {
     [viewBox],
   );
 
-  // pontos de snap = vértices do desenho (em %), pra "colar" o clique igual ao AutoCAD
-  const snapPoints = useMemo(() => {
-    if (!viewBox) return [] as { x: number; y: number }[];
-    const pts: { x: number; y: number }[] = [];
+  // polilinhas do projeto em % (cada uma é um array de vértices) — pra seguir a borda nas curvas
+  const geoPolysPct = useMemo(() => {
+    if (!viewBox) return [] as { x: number; y: number }[][];
+    const polys: { x: number; y: number }[][] = [];
     if (geo) {
-      for (const pl of geo.polylines) {
-        for (const [x, y] of pl.p) pts.push(dxfParaPct({ x, y }));
-      }
-      return pts;
+      for (const pl of geo.polylines) polys.push(pl.p.map(([x, y]) => dxfParaPct({ x, y })));
+      return polys;
     }
     if (dxfData) {
       const re = /[ML]\s*(-?[\d.]+)[,\s]+(-?[\d.]+)/g;
       for (const paths of dxfData.pathsByLayer.values()) {
         for (const d of paths) {
+          const pts: { x: number; y: number }[] = [];
           let m: RegExpExecArray | null;
           re.lastIndex = 0;
           while ((m = re.exec(d)) !== null) {
             pts.push(dxfParaPct({ x: parseFloat(m[1]), y: parseFloat(m[2]) }));
           }
+          if (pts.length) polys.push(pts);
         }
       }
     }
-    return pts;
+    return polys;
   }, [geo, dxfData, viewBox, dxfParaPct]);
+
+  // lista plana dos vértices do projeto (em %), pra "colar" o clique igual ao AutoCAD
+  const snapPoints = useMemo(
+    () => geoPolysPct.flat(),
+    [geoPolysPct],
+  );
 
   // pontos de snap das SUAS linhas (medições já salvas + traço em andamento), em %
   const userSnapPoints = useMemo(() => {
@@ -429,13 +498,23 @@ export default function Medicao() {
   // botão "Salvar traço": salva aberto (linha) ou, se for serviço de área, como área
   const finalizarTraco = () => salvarTraco(pontos, tipoAtual);
 
+  const desfazerPonto = () => {
+    lastBaseSnapRef.current = null;
+    setPontos(p => p.slice(0, -1));
+  };
+
   // clique na planta: usa o vértice com snap (igual AutoCAD); fecha e pinta só ao clicar EM CIMA do 1º ponto
   const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (isPanning) return;
     const raw = clientToPct(e);
     if (!raw) return;
-    const p = nearestSnap(raw) ?? raw;
-    // só fecha se o clique cair praticamente sobre o 1º ponto (tolerância pequena, ~tamanho do marcador)
+
+    // 1º prioriza SEUS pontos (fim de linha etc.); senão, vértice do projeto (com índice)
+    const userHit = snapOn ? closestWithin(raw, userSnapPoints, snapRadiusPct(28)) : null;
+    const baseHit = userHit ? null : nearestBaseSnap(raw);
+    const p = userHit ?? (baseHit ? { x: baseHit.x, y: baseHit.y } : raw);
+
+    // só fecha se o clique cair praticamente sobre o 1º ponto (tolerância pequena)
     if (pontos.length >= 3) {
       const closeThresh = ptRadius * 2.5;
       const d = Math.hypot(p.x - pontos[0].x, p.y - pontos[0].y);
@@ -444,14 +523,49 @@ export default function Medicao() {
         return;
       }
     }
-    setPontos(prev => [...prev, p]);
+
+    // seguir a borda: se este ponto e o anterior caíram na MESMA linha do projeto,
+    // preenche os vértices da curva entre eles (acompanha o arco, não corta)
+    let intermediarios: { x: number; y: number }[] = [];
+    if (
+      seguirBorda &&
+      baseHit &&
+      pontos.length > 0 &&
+      lastBaseSnapRef.current &&
+      lastBaseSnapRef.current.pl === baseHit.pl
+    ) {
+      intermediarios = caminhoNaBorda(baseHit.pl, lastBaseSnapRef.current.i, baseHit.i);
+    }
+
+    lastBaseSnapRef.current = baseHit ? { pl: baseHit.pl, i: baseHit.i } : null;
+    setPontos(prev => [...prev, ...intermediarios, p]);
   };
 
-  // comando estilo AutoCAD: a partir do último ponto, anda a distância digitada (em metros)
-  // na direção do cursor (com snap). Se não houver ponto ainda, o 1º clique define a origem.
+  // comando de distância: a direção vem dos 2 ÚLTIMOS pontos clicados; o valor digitado
+  // vira o comprimento EXATO desse último trecho (move o último ponto mantendo a direção).
+  // Com só 1 ponto, usa a direção do cursor como alternativa.
   const aplicarDistancia = () => {
     const dMeters = parseFloat(distInput.replace(',', '.'));
     if (!dMeters || dMeters <= 0 || escala <= 0 || pontos.length === 0) return;
+    const distDxf = dMeters / escala; // metros → unidades do DXF
+
+    if (pontos.length >= 2) {
+      // direção pelos 2 últimos pontos; ajusta o último para o comprimento exato
+      const aDxf = pctParaDxf(pontos[pontos.length - 2]);
+      const bDxf = pctParaDxf(pontos[pontos.length - 1]);
+      let vx = bDxf.x - aDxf.x;
+      let vy = bDxf.y - aDxf.y;
+      const vlen = Math.hypot(vx, vy);
+      if (vlen < 1e-9) return;
+      vx /= vlen;
+      vy /= vlen;
+      const np = dxfParaPct({ x: aDxf.x + vx * distDxf, y: aDxf.y + vy * distDxf });
+      setPontos(prev => [...prev.slice(0, -1), np]);
+      setDistInput('');
+      return;
+    }
+
+    // 1 ponto só: direção pelo cursor (alternativa)
     const dir = snapTarget ?? hoverPct;
     if (!dir) return;
     const lastDxf = pctParaDxf(pontos[pontos.length - 1]);
@@ -462,7 +576,6 @@ export default function Medicao() {
     if (vlen < 1e-9) return;
     vx /= vlen;
     vy /= vlen;
-    const distDxf = dMeters / escala; // metros → unidades do DXF
     const np = dxfParaPct({ x: lastDxf.x + vx * distDxf, y: lastDxf.y + vy * distDxf });
     setPontos(prev => [...prev, np]);
     setDistInput('');
@@ -478,7 +591,7 @@ export default function Medicao() {
         setDistInput('');
       } else if (!typing && e.key === 'Backspace') {
         e.preventDefault();
-        setPontos(p => p.slice(0, -1));
+        desfazerPonto();
       } else if (!typing && e.key === 'Enter') {
         if (pontos.length >= (tipoAtual === 'area' ? 3 : 2)) salvarTraco(pontos, tipoAtual);
       }
@@ -751,9 +864,16 @@ export default function Medicao() {
             >
               Snap {snapOn ? 'on' : 'off'}
             </button>
+            <button
+              onClick={() => setSeguirBorda(v => !v)}
+              className={`rounded-md px-2 py-1 text-xs transition ${seguirBorda ? 'bg-white text-black' : 'bg-white/10 hover:bg-white/20'}`}
+              title="Acompanhar a curva do projeto entre 2 pontos na mesma linha (não corta a rótula)"
+            >
+              Seguir borda {seguirBorda ? 'on' : 'off'}
+            </button>
 
             <button
-              onClick={() => setPontos(p => p.slice(0, -1))}
+              onClick={desfazerPonto}
               disabled={pontos.length === 0}
               className="rounded-md bg-white/10 p-1.5 hover:bg-white/20 disabled:opacity-30"
               title="Desfazer último ponto (Backspace)"
@@ -994,16 +1114,17 @@ export default function Medicao() {
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
-                    {/* marcador de snap (quadrado azul, igual AutoCAD) */}
+                    {/* marcador de snap (quadrado verde, igual AutoCAD) */}
                     {snapTarget && (
                       <rect
-                        x={snapTarget.x - ptRadius * 1.6}
-                        y={snapTarget.y - ptRadius * 1.6}
-                        width={ptRadius * 3.2}
-                        height={ptRadius * 3.2}
-                        fill="none"
-                        stroke="#0ea5e9"
-                        strokeWidth={sw(0.9)}
+                        x={snapTarget.x - ptRadius * 2.2}
+                        y={snapTarget.y - ptRadius * 2.2}
+                        width={ptRadius * 4.4}
+                        height={ptRadius * 4.4}
+                        fill="#22c55e"
+                        fillOpacity={0.2}
+                        stroke="#22c55e"
+                        strokeWidth={sw(1.4)}
                         vectorEffect="non-scaling-stroke"
                       />
                     )}
@@ -1023,6 +1144,26 @@ export default function Medicao() {
                       />
                     )}
                   </svg>
+
+                  {/* rótulo de metros ao lado do cursor, em tempo real (igual dynamic input do AutoCAD) */}
+                  {pontos.length > 0 &&
+                    (snapTarget ?? hoverPct) &&
+                    (() => {
+                      const c = (snapTarget ?? hoverPct)!;
+                      const last = pontos[pontos.length - 1];
+                      const len = medirDxf([pctParaDxf(last), pctParaDxf(c)], 'linha');
+                      return (
+                        <div
+                          className="pointer-events-none absolute z-10 whitespace-nowrap rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-semibold text-white shadow"
+                          style={{ left: `${c.x}%`, top: `${c.y}%`, transform: 'translate(12px, -150%)' }}
+                        >
+                          {fmt(len)} m
+                          {pontos.length >= 2 && (
+                            <span className="text-white/60"> · total {fmt(medidaAtual)} {unidade}</span>
+                          )}
+                        </div>
+                      );
+                    })()}
                 </div>
               )}
             </div>
