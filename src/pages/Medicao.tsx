@@ -249,7 +249,10 @@ export default function Medicao() {
 
   const nearestSnap = (p: { x: number; y: number }) => {
     if (!snapOn || snapPoints.length === 0) return null;
-    const r = 1.4 / Math.max(zoom, 0.05); // raio de snap em % (~constante na tela)
+    // raio de snap em px de tela -> % do conteúdo (independe do zoom; usa o rect já escalado)
+    const rect = fittedRef.current?.getBoundingClientRect();
+    const SNAP_PX = 22;
+    const r = rect && rect.width ? (SNAP_PX / rect.width) * 100 : 1.4 / Math.max(zoom, 0.05);
     let best: { x: number; y: number } | null = null;
     let bd = r * r;
     for (const s of snapPoints) {
