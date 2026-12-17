@@ -509,7 +509,12 @@ export async function deleteFotoLocalizada(id: string) {
 
 // ======================= Medições visuais (as-built por sistema) =======================
 export type MedicaoSistema = 'agua' | 'cloacal' | 'pluvial' | 'meio_fio' | 'pavimentacao';
-export type MedicaoStatus = 'feito_pago' | 'feito_medir' | 'pendente' | 'nao_fazer';
+export type MedicaoStatus =
+  | 'feito_pago'
+  | 'feito_medir'
+  | 'pendente'
+  | 'nao_fazer'
+  | 'feito_diferente';
 export interface MedicaoPonto { x: number; y: number; }
 export interface Medicao {
   id: string;
