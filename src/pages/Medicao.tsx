@@ -62,8 +62,8 @@ const statusCor = (s: MedicaoStatus) => STATUS.find(x => x.id === s)?.cor || '#8
 const statusNome = (s: MedicaoStatus) => STATUS.find(x => x.id === s)?.nome || s;
 
 // cada serviço usa um mapa-base limpo (geometria pré-processada em /public/geo)
-const KIND_OF: Record<MedicaoSistema, 'base' | 'cloacal' | 'pluvial'> = {
-  agua: 'base',
+const KIND_OF: Record<MedicaoSistema, 'base' | 'cloacal' | 'pluvial' | 'agua'> = {
+  agua: 'agua',
   cloacal: 'cloacal',
   pluvial: 'pluvial',
   meio_fio: 'base',
@@ -138,9 +138,13 @@ export default function Medicao() {
   const { data: geo = null } = useQuery({
     queryKey: ['medicao-geo', obraId, kind],
     queryFn: async (): Promise<Geo | null> => {
-      const r = await fetch(`${import.meta.env.BASE_URL}geo/${obraId}_${kind}.json`);
-      if (!r.ok) return null;
-      return (await r.json()) as Geo;
+      // água tenta o mapa próprio e, se não houver, cai na base do loteamento
+      const candidatos = kind === 'agua' ? ['agua', 'base'] : [kind];
+      for (const k of candidatos) {
+        const r = await fetch(`${import.meta.env.BASE_URL}geo/${obraId}_${k}.json`);
+        if (r.ok) return (await r.json()) as Geo;
+      }
+      return null;
     },
     enabled: !!obraId,
     staleTime: Infinity,
