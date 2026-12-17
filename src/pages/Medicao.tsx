@@ -221,7 +221,7 @@ export default function Medicao() {
     const observer = new ResizeObserver(update);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [dxfData]);
+  }, [dxfData, geo, obraId, sistema]);
 
   // limpa desenho ao trocar sistema/obra
   useEffect(() => {
