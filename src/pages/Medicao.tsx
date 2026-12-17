@@ -300,14 +300,55 @@ export default function Medicao() {
     return best;
   };
 
-  const nearestSnap = (p: { x: number; y: number }) => {
-    if (!snapOn) return null;
-    const { rw, rh } = rectWH();
-    // 1º prioriza os pontos das SUAS linhas (raio maior); depois os vértices do projeto
-    return (
-      closestWithin(p, userSnapPoints, 24, rw, rh) ?? closestWithin(p, snapPoints, 16, rw, rh)
-    );
+  // ponto mais próximo SOBRE as linhas do projeto (projeção no segmento) — "nearest" do AutoCAD,
+  // pra grudar em qualquer lugar da linha, não só nos vértices
+  const nearestOnEdges = (p: { x: number; y: number }, rw: number, rh: number, rPx: number) => {
+    let best: { x: number; y: number } | null = null;
+    let bd = rPx * rPx;
+    const px = (p.x / 100) * rw;
+    const py = (p.y / 100) * rh;
+    for (const arr of geoPolysPct) {
+      for (let i = 0; i + 1 < arr.length; i++) {
+        const ax = (arr[i].x / 100) * rw;
+        const ay = (arr[i].y / 100) * rh;
+        const bx = (arr[i + 1].x / 100) * rw;
+        const by = (arr[i + 1].y / 100) * rh;
+        const vx = bx - ax;
+        const vy = by - ay;
+        const len2 = vx * vx + vy * vy;
+        if (len2 < 1e-9) continue;
+        let t = ((px - ax) * vx + (py - ay) * vy) / len2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const qx = ax + t * vx;
+        const qy = ay + t * vy;
+        const dd = (qx - px) * (qx - px) + (qy - py) * (qy - py);
+        if (dd < bd) {
+          bd = dd;
+          best = { x: (qx / rw) * 100, y: (qy / rh) * 100 };
+        }
+      }
+    }
+    return best;
   };
+
+  // snap unificado: 1) seus pontos, 2) vértice do projeto (se bem perto, p/ cantos),
+  // 3) na linha do projeto (nearest), 4) vértice como último recurso.
+  // Retorna o ponto e, se for um vértice do projeto, a polilinha/índice (pra seguir a borda).
+  const computeSnap = (p: { x: number; y: number }) => {
+    const nada = { pt: null as { x: number; y: number } | null, vertex: null as { x: number; y: number; pl: number; i: number } | null };
+    if (!snapOn) return nada;
+    const { rw, rh } = rectWH();
+    const u = closestWithin(p, userSnapPoints, 24, rw, rh);
+    if (u) return { pt: u, vertex: null };
+    const v = nearestBaseSnap(p);
+    if (v && distPx2(v, p, rw, rh) <= 10 * 10) return { pt: { x: v.x, y: v.y }, vertex: v };
+    const e = nearestOnEdges(p, rw, rh, 16);
+    if (e) return { pt: e, vertex: null };
+    if (v) return { pt: { x: v.x, y: v.y }, vertex: v };
+    return nada;
+  };
+
+  const nearestSnap = (p: { x: number; y: number }) => computeSnap(p).pt;
 
   // acha o vértice do projeto mais próximo, com a polilinha e o índice (pra seguir a borda)
   const nearestBaseSnap = (p: { x: number; y: number }) => {
@@ -515,11 +556,11 @@ export default function Medicao() {
     const raw = clientToPct(e);
     if (!raw) return;
 
-    // 1º prioriza SEUS pontos (fim de linha etc.); senão, vértice do projeto (com índice)
+    // snap unificado (seus pontos / vértice / na linha do projeto)
     const { rw, rh } = rectWH();
-    const userHit = snapOn ? closestWithin(raw, userSnapPoints, 24, rw, rh) : null;
-    const baseHit = userHit ? null : nearestBaseSnap(raw);
-    const p = userHit ?? (baseHit ? { x: baseHit.x, y: baseHit.y } : raw);
+    const snap = computeSnap(raw);
+    const p = snap.pt ?? raw;
+    const baseHit = snap.vertex; // só preenchido quando o snap caiu num vértice do projeto
 
     // só fecha se o clique cair praticamente sobre o 1º ponto (tolerância ~14px de tela)
     if (pontos.length >= 3 && distPx2(p, pontos[0], rw, rh) < 14 * 14) {
