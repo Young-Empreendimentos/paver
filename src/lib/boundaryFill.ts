@@ -22,7 +22,7 @@ export function preencherArea(opts: Opts): PreencherResult {
   const { viewBox: vb, click } = opts;
   if (!vb || vb.width <= 0 || vb.height <= 0) return { ok: false, motivo: 'vazio' };
 
-  const maxDim = opts.maxDim ?? 1200;
+  const maxDim = opts.maxDim ?? 2200;
   const aspect = vb.width / vb.height;
   let W: number, H: number;
   if (aspect >= 1) {
@@ -37,13 +37,10 @@ export function preencherArea(opts: Opts): PreencherResult {
   const gx = (x: number) => ((x - vb.minX) / vb.width) * (W - 1);
   const gy = (y: number) => ((y - vb.minY) / vb.height) * (H - 1);
 
-  // desenha um segmento como parede (Bresenham) com pincel 3x3 p/ não vazar nas diagonais
+  // parede fina de 1px (Bresenham); ao dar um passo diagonal, fecha o canto
+  // com uma célula ortogonal p/ o flood 4-conexo não vazar nas quinas a 45°.
   const plot = (x: number, y: number) => {
-    for (let dy = -1; dy <= 1; dy++)
-      for (let dx = -1; dx <= 1; dx++) {
-        const xx = x + dx, yy = y + dy;
-        if (xx >= 0 && xx < W && yy >= 0 && yy < H) wall[yy * W + xx] = 1;
-      }
+    if (x >= 0 && x < W && y >= 0 && y < H) wall[y * W + x] = 1;
   };
   const line = (x0: number, y0: number, x1: number, y1: number) => {
     x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
@@ -54,8 +51,10 @@ export function preencherArea(opts: Opts): PreencherResult {
       plot(x0, y0);
       if (x0 === x1 && y0 === y1) break;
       const e2 = 2 * err;
-      if (e2 > -dy) { err -= dy; x0 += sx; }
-      if (e2 < dx) { err += dx; y0 += sy; }
+      let mx = false, my = false;
+      if (e2 > -dy) { err -= dy; x0 += sx; mx = true; }
+      if (e2 < dx) { err += dx; y0 += sy; my = true; }
+      if (mx && my) plot(x0 - sx, y0); // fecha o canto da diagonal
     }
   };
   const drawPolys = (polys: number[][][]) => {
@@ -67,6 +66,20 @@ export function preencherArea(opts: Opts): PreencherResult {
   };
   drawPolys(opts.polylines);
   drawPolys(opts.aux);
+
+  // reforço nas PONTAS das linhas auxiliares (disco ~2px) p/ conectar na linha do
+  // projeto mesmo com pequena folga — sem engrossar o resto (mantém a precisão)
+  const cap = (cx: number, cy: number, r: number) => {
+    const xi = Math.round(cx), yi = Math.round(cy);
+    for (let dy = -r; dy <= r; dy++)
+      for (let dx = -r; dx <= r; dx++) if (dx * dx + dy * dy <= r * r) plot(xi + dx, yi + dy);
+  };
+  for (const seg of opts.aux) {
+    if (seg.length < 1) continue;
+    const a = seg[0], b = seg[seg.length - 1];
+    cap(gx(a[0]), gy(a[1]), 2);
+    cap(gx(b[0]), gy(b[1]), 2);
+  }
 
   // ponto de partida (se caiu na parede, procura um livre em volta)
   let sx = Math.round(gx(click.x));
@@ -105,6 +118,22 @@ export function preencherArea(opts: Opts): PreencherResult {
     }
   }
   if (tocouBorda) return { ok: false, motivo: 'aberto' };
+
+  // dilata 1px para dentro da parede: o contorno encosta na linha (não para 1px antes)
+  const grown = filled.slice();
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (!wall[i] || filled[i]) continue;
+      const viz =
+        (x > 0 && filled[i - 1]) ||
+        (x < W - 1 && filled[i + 1]) ||
+        (y > 0 && filled[i - W]) ||
+        (y < H - 1 && filled[i + W]);
+      if (viz) grown[i] = 1;
+    }
+  }
+  filled.set(grown);
 
   // extrai as arestas de contorno (entre célula preenchida e vazia/parede)
   // cantos no reticulado (W+1)x(H+1); chave = cy*(W+1)+cx
@@ -170,7 +199,7 @@ export function preencherArea(opts: Opts): PreencherResult {
     const cx = k % CW, cy = (k - cx) / CW;
     return [cx, cy] as [number, number];
   });
-  const simpl = douglasPeucker(pxPts, 2.0);
+  const simpl = douglasPeucker(pxPts, 1.2);
   const outline = simpl.map(([cx, cy]) => [
     vb.minX + (cx / W) * vb.width,
     vb.minY + (cy / H) * vb.height,
