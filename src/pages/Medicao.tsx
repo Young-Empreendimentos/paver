@@ -342,16 +342,15 @@ export default function Medicao() {
     return best;
   };
 
-  // índice da polilinha do projeto mais próxima do clique (projeção em segmentos),
-  // independente do snap — usado pelo OFFSET
-  const nearestPolylineIdx = (p: { x: number; y: number }, rPx: number) => {
+  // polilinha mais próxima do clique (projeção em segmentos), considerando as linhas
+  // do projeto E as auxiliares — independente do snap. Usado pelo OFFSET.
+  const nearestPolylinePts = (p: { x: number; y: number }, rPx: number) => {
     const { rw, rh } = rectWH();
     const px = (p.x / 100) * rw;
     const py = (p.y / 100) * rh;
-    let best = -1;
+    let best: { x: number; y: number }[] | null = null;
     let bd = rPx * rPx;
-    for (let pl = 0; pl < geoPolysPct.length; pl++) {
-      const arr = geoPolysPct[pl];
+    const considerar = (arr: { x: number; y: number }[]) => {
       for (let i = 0; i + 1 < arr.length; i++) {
         const ax = (arr[i].x / 100) * rw, ay = (arr[i].y / 100) * rh;
         const bx = (arr[i + 1].x / 100) * rw, by = (arr[i + 1].y / 100) * rh;
@@ -362,9 +361,11 @@ export default function Medicao() {
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         const qx = ax + t * vx, qy = ay + t * vy;
         const dd = (qx - px) * (qx - px) + (qy - py) * (qy - py);
-        if (dd < bd) { bd = dd; best = pl; }
+        if (dd < bd) { bd = dd; best = arr; }
       }
-    }
+    };
+    for (const arr of geoPolysPct) considerar(arr);
+    for (const arr of auxSegs) considerar(arr); // offset também em cima de linha auxiliar
     return best;
   };
 
@@ -690,13 +691,13 @@ export default function Medicao() {
       toast({ title: 'Informe a distância', description: 'Digite a distância (m) no campo "Dist" antes de dar o offset.', variant: 'destructive' });
       return;
     }
-    const plIdx = nearestPolylineIdx(raw, 24);
-    if (plIdx < 0) {
-      toast({ title: 'Clique em cima de uma linha do projeto', variant: 'destructive' });
+    const linha = nearestPolylinePts(raw, 24);
+    if (!linha) {
+      toast({ title: 'Clique em cima de uma linha', description: 'Aponte uma linha do projeto ou uma linha auxiliar.', variant: 'destructive' });
       return;
     }
     const d = dMeters / (escala || 1); // metros -> unidades geo
-    const pts = geoPolysPct[plIdx].map(pctParaGeo); // [[x,y],...] em coords geo
+    const pts = linha.map(pctParaGeo); // [[x,y],...] em coords geo
     if (pts.length < 2) return;
     const cursor = pctParaDxf(raw);
 
