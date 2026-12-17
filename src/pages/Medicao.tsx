@@ -22,7 +22,6 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Slider } from '@/components/ui/slider';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Select,
@@ -689,22 +688,22 @@ export default function Medicao() {
             />
           </div>
 
-          <div className="text-sm font-body">
+          <div className="text-xs font-body">
             {pontos.length > 0 ? (
               <span>
-                {pontos.length} ponto(s) · <strong>{fmt(medidaAtual)} {unidade}</strong>
-                {pontos.length >= 3 && (
-                  <span className="text-muted-foreground"> · clique no 1º ponto p/ fechar e pintar</span>
-                )}
+                {pontos.length} pt · <strong>{fmt(medidaAtual)} {unidade}</strong>
               </span>
             ) : (
-              <span className="text-muted-foreground">
-                Clique p/ marcar · Esc cancela · Backspace apaga último · Enter finaliza · Alt+arrastar move
+              <span
+                className="text-muted-foreground"
+                title="Clique p/ marcar · Esc cancela · Backspace apaga último · Enter finaliza · Alt+arrastar move"
+              >
+                Clique p/ marcar · Esc / Backspace / Enter
               </span>
             )}
           </div>
 
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-1.5">
             <Button
               variant={snapOn ? 'default' : 'outline'}
               size="sm"
@@ -715,14 +714,23 @@ export default function Medicao() {
             </Button>
             <Button
               variant="outline"
-              size="sm"
+              size="icon"
+              className="h-8 w-8"
               onClick={() => setPontos(p => p.slice(0, -1))}
               disabled={pontos.length === 0}
+              title="Desfazer último ponto (Backspace)"
             >
-              <Undo2 className="mr-1 h-3.5 w-3.5" /> Desfazer ponto
+              <Undo2 className="h-3.5 w-3.5" />
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setPontos([])} disabled={pontos.length === 0}>
-              <X className="mr-1 h-3.5 w-3.5" /> Cancelar
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => setPontos([])}
+              disabled={pontos.length === 0}
+              title="Cancelar (Esc)"
+            >
+              <X className="h-3.5 w-3.5" />
             </Button>
             <Button
               variant="secondary"
@@ -733,48 +741,11 @@ export default function Medicao() {
               <Check className="mr-1 h-3.5 w-3.5" /> Fechar e pintar
             </Button>
             <Button size="sm" onClick={finalizarTraco} disabled={pontos.length < (tipoAtual === 'area' ? 3 : 2)}>
-              <Check className="mr-1 h-3.5 w-3.5" /> Salvar traço
+              <Check className="mr-1 h-3.5 w-3.5" /> Salvar
             </Button>
           </div>
         </CardContent>
       </Card>
-
-      {/* zoom */}
-      <div className="flex items-center gap-2 shrink-0">
-        <Button variant="outline" size="icon" onClick={() => setZoom(z => Math.max(0.1, z / 1.25))}>
-          <ZoomOut className="h-4 w-4" />
-        </Button>
-        <Slider
-          className="w-28"
-          min={10}
-          max={500}
-          step={10}
-          value={[zoom * 100]}
-          onValueChange={([v]) => setZoom(v / 100)}
-        />
-        <Button variant="outline" size="icon" onClick={() => setZoom(z => Math.min(10, z * 1.25))}>
-          <ZoomIn className="h-4 w-4" />
-        </Button>
-        <span className="w-12 text-center text-xs font-body text-muted-foreground">
-          {Math.round(zoom * 100)}%
-        </span>
-        {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
-          <Button variant="ghost" size="icon" onClick={resetView}>
-            <RotateCcw className="h-4 w-4" />
-          </Button>
-        )}
-        {layers.length > 0 && (
-          <Button
-            variant={showLegenda ? 'default' : 'outline'}
-            size="sm"
-            className="ml-2 text-xs"
-            onClick={() => setShowLegenda(v => !v)}
-          >
-            <Layers className="mr-1 h-3.5 w-3.5" />
-            Legenda ({layers.filter(l => l.visible).length}/{layers.length})
-          </Button>
-        )}
-      </div>
 
       {/* canvas */}
       {!obraId ? (
@@ -791,7 +762,7 @@ export default function Medicao() {
       ) : (
         <div
           ref={svgContainerRef}
-          className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-muted/20"
+          className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-[#1e1e1e]"
           style={{ minHeight: '280px' }}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
@@ -804,6 +775,37 @@ export default function Medicao() {
           onWheel={handleWheel}
           onContextMenu={e => e.preventDefault()}
         >
+          {/* zoom (overlay no canto do mapa) */}
+          <div className="absolute bottom-2 left-2 z-10 flex items-center gap-1 rounded-md border border-white/15 bg-black/50 px-2 py-1 backdrop-blur">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 text-white hover:bg-white/10"
+              onClick={() => setZoom(z => Math.max(0.1, z / 1.25))}
+            >
+              <ZoomOut className="h-4 w-4" />
+            </Button>
+            <span className="w-12 text-center text-xs font-body text-white/80">{Math.round(zoom * 100)}%</span>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 text-white hover:bg-white/10"
+              onClick={() => setZoom(z => Math.min(10, z * 1.25))}
+            >
+              <ZoomIn className="h-4 w-4" />
+            </Button>
+            {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-white hover:bg-white/10"
+                onClick={resetView}
+              >
+                <RotateCcw className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
+
           {/* legenda / camadas */}
           {showLegenda && layers.length > 0 && (
             <div className="absolute right-2 top-2 z-10 w-56 rounded-md border bg-background/95 p-2 shadow-sm backdrop-blur">
@@ -877,7 +879,7 @@ export default function Medicao() {
                             key={i}
                             points={pl.p.map(([x, y]) => `${x},${y}`).join(' ')}
                             fill="none"
-                            stroke={pl.c}
+                            stroke={pl.c === '#111111' ? '#d4d4d4' : pl.c}
                             strokeWidth={baseSW}
                             strokeLinejoin="round"
                             vectorEffect="non-scaling-stroke"
