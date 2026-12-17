@@ -120,7 +120,7 @@ export default function Medicao() {
   const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset'>('desenho');
   const [auxSegs, setAuxSegs] = useState<{ x: number; y: number }[][]>([]); // linhas auxiliares salvas (%)
   const [auxDraft, setAuxDraft] = useState<{ x: number; y: number }[]>([]); // linha auxiliar em andamento (%)
-  const [ortho, setOrtho] = useState(true); // trava H/V no desenho da linha auxiliar (igual AutoCAD)
+  const [ortho, setOrtho] = useState(false); // trava H/V no desenho da linha auxiliar (igual AutoCAD); snap tem prioridade
 
   const tipoAtual = SISTEMAS.find(s => s.id === sistema)?.tipo || 'linha';
 
@@ -641,10 +641,13 @@ export default function Medicao() {
       return;
     }
 
-    // LINHA AUXILIAR: acumula pontos (com snap) numa linha temporária; ORTHO trava H/V
+    // LINHA AUXILIAR: acumula pontos (com snap) numa linha temporária.
+    // osnap tem PRIORIDADE: se grudou num vértice/linha, vai pra lá (conecta);
+    // o ORTHO (trava H/V) só age quando o cursor está solto, longe de tudo.
     if (tool === 'aux') {
-      let ps = computeSnap(raw).pt ?? raw;
-      if (ortho && auxDraft.length > 0) ps = aplicarOrtho(auxDraft[auxDraft.length - 1], ps);
+      const snap = computeSnap(raw);
+      let ps = snap.pt ?? raw;
+      if (ortho && auxDraft.length > 0 && !snap.pt) ps = aplicarOrtho(auxDraft[auxDraft.length - 1], raw);
       setAuxDraft(prev => [...prev, ps]);
       return;
     }
@@ -1390,8 +1393,12 @@ export default function Medicao() {
                     )}
                     {tool === 'aux' && auxDraft.length > 0 && (snapTarget ?? hoverPct) && (() => {
                       const last = auxDraft[auxDraft.length - 1];
-                      const alvo = (snapTarget ?? hoverPct)!;
-                      const fim = ortho ? aplicarOrtho(last, alvo) : alvo;
+                      // snap tem prioridade; ortho só quando o cursor está solto
+                      const fim = snapTarget
+                        ? snapTarget
+                        : ortho
+                          ? aplicarOrtho(last, hoverPct!)
+                          : hoverPct!;
                       return (
                         <line
                           x1={last.x}
