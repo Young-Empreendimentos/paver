@@ -277,7 +277,7 @@ export default function Medicao() {
   const handleWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
     const delta = e.deltaY > 0 ? 0.9 : 1.1;
-    setZoom(z => Math.min(10, Math.max(0.1, z * delta)));
+    setZoom(z => Math.min(200, Math.max(0.1, z * delta)));
   }, []);
   const resetView = () => {
     setZoom(1);
@@ -776,21 +776,22 @@ export default function Medicao() {
           onContextMenu={e => e.preventDefault()}
         >
           {/* zoom (overlay no canto do mapa) */}
-          <div className="absolute bottom-2 left-2 z-10 flex items-center gap-1 rounded-md border border-white/15 bg-black/50 px-2 py-1 backdrop-blur">
+          <div className="absolute bottom-2 left-2 z-10 flex items-center gap-0.5 rounded-md border border-white/15 bg-black/40 p-0.5 backdrop-blur">
             <Button
               variant="ghost"
               size="icon"
               className="h-7 w-7 text-white hover:bg-white/10"
-              onClick={() => setZoom(z => Math.max(0.1, z / 1.25))}
+              onClick={() => setZoom(z => Math.max(0.1, z / 1.4))}
+              title="Diminuir zoom"
             >
               <ZoomOut className="h-4 w-4" />
             </Button>
-            <span className="w-12 text-center text-xs font-body text-white/80">{Math.round(zoom * 100)}%</span>
             <Button
               variant="ghost"
               size="icon"
               className="h-7 w-7 text-white hover:bg-white/10"
-              onClick={() => setZoom(z => Math.min(10, z * 1.25))}
+              onClick={() => setZoom(z => Math.min(200, z * 1.4))}
+              title="Aumentar zoom"
             >
               <ZoomIn className="h-4 w-4" />
             </Button>
@@ -800,6 +801,7 @@ export default function Medicao() {
                 size="icon"
                 className="h-7 w-7 text-white hover:bg-white/10"
                 onClick={resetView}
+                title="Resetar enquadramento"
               >
                 <RotateCcw className="h-4 w-4" />
               </Button>
