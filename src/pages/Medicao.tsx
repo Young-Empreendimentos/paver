@@ -20,6 +20,7 @@ import {
   fecharPeriodo,
   reabrirPeriodo,
   updatePeriodoEmpreiteiro,
+  deletePeriodo,
   fetchEmpreiteiros,
   fetchEmpreiteiroObras,
   Medicao,
@@ -1101,12 +1102,10 @@ export default function Medicao() {
   const excluir = async (id: string) => {
     // guarda os dados antes de apagar, p/ o Ctrl+Z poder recriar
     const m = medicoes.find(x => x.id === id);
-    if (m && tracoTravado(m)) {
-      toast({
-        title: 'Medição fechada',
-        description: 'Este traço faz parte de uma medição já fechada. Reabra a medição para editar.',
-        variant: 'destructive',
-      });
+    if (
+      m && tracoTravado(m) &&
+      !window.confirm('Este traço faz parte de uma medição já fechada. Excluir mesmo assim? (Ctrl+Z desfaz)')
+    ) {
       return;
     }
     try {
@@ -1169,12 +1168,10 @@ export default function Medicao() {
 
   const mudarStatus = async (id: string, s: MedicaoStatus) => {
     const m = medicoes.find(x => x.id === id);
-    if (m && tracoTravado(m)) {
-      toast({
-        title: 'Medição fechada',
-        description: 'Reabra a medição para alterar este traço.',
-        variant: 'destructive',
-      });
+    if (
+      m && tracoTravado(m) &&
+      !window.confirm('Este traço faz parte de uma medição já fechada. Alterar mesmo assim?')
+    ) {
       return;
     }
     try {
@@ -1246,6 +1243,24 @@ export default function Medicao() {
     try {
       await updatePeriodoEmpreiteiro(id, empId);
       invalidarPeriodos();
+    } catch (err: any) {
+      toast({ title: 'Erro', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const excluirPeriodo = async (p: MedicaoPeriodo) => {
+    const feito = metragemPorPeriodo[p.id] || 0;
+    const aviso =
+      feito > 0
+        ? `Excluir a medição ${p.competencia}? Os traços dela (${fmt(feito)} ${unidade}) voltam para a "medição inicial" — não somem do mapa.`
+        : `Excluir a medição ${p.competencia}?`;
+    if (!window.confirm(aviso)) return;
+    try {
+      await deletePeriodo(p.id);
+      if (periodoDestaque === p.id) setPeriodoDestaque(null);
+      invalidarPeriodos();
+      queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+      toast({ title: 'Medição excluída' });
     } catch (err: any) {
       toast({ title: 'Erro', description: err.message, variant: 'destructive' });
     }
@@ -2191,6 +2206,15 @@ export default function Medicao() {
                           <Unlock className="h-3.5 w-3.5" />
                         </Button>
                       )}
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-destructive"
+                        onClick={() => excluirPeriodo(p)}
+                        title="Excluir esta medição (os traços voltam p/ a medição inicial, não somem do mapa)"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   );
                 })}
@@ -2227,9 +2251,9 @@ export default function Medicao() {
                       {fmt(Number(m.comprimento) || 0)} {m.tipo === 'area' ? 'm²' : 'm'}
                     </span>
                     {travado && (
-                      <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-label="Medição fechada" />
+                      <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-label="Medição fechada (pede confirmação para editar)" />
                     )}
-                    <Select value={m.status} disabled={travado} onValueChange={v => mudarStatus(m.id, v as MedicaoStatus)}>
+                    <Select value={m.status} onValueChange={v => mudarStatus(m.id, v as MedicaoStatus)}>
                       <SelectTrigger className="h-7 w-44 text-xs">
                         <SelectValue placeholder={statusNome(m.status)} />
                       </SelectTrigger>
@@ -2244,10 +2268,9 @@ export default function Medicao() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      disabled={travado}
                       className="ml-auto h-7 w-7 text-destructive"
                       onClick={e => { e.stopPropagation(); excluir(m.id); }}
-                      title={travado ? 'Medição fechada — reabra para excluir' : 'Excluir traço'}
+                      title={travado ? 'Excluir traço (medição fechada — pede confirmação)' : 'Excluir traço'}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>

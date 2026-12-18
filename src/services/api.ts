@@ -670,6 +670,15 @@ export async function updatePeriodoEmpreiteiro(id: string, empreiteiro_id: strin
   if (error) throw error;
 }
 
+/**
+ * Exclui uma medição (período). Os traços dela NÃO somem: a FK é `on delete set null`,
+ * então eles voltam pra "medição inicial" (periodo_id = null) e seguem no mapa/acumulado.
+ */
+export async function deletePeriodo(id: string) {
+  const { error } = await paverDb.from('paver_medicao_periodos' as any).delete().eq('id', id);
+  if (error) throw error;
+}
+
 // DXF limpo por obra+sistema (mapa de medição). Fallback: planta geral da obra.
 export interface MedicaoPlanta {
   id: string;
