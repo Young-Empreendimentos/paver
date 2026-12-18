@@ -10,6 +10,7 @@ import {
   fetchMedicoes,
   createMedicao,
   deleteMedicao,
+  restoreMedicao,
   updateMedicaoStatus,
   updateMedicaoEmpreiteiro,
   fetchMedicaoPlantas,
@@ -142,7 +143,7 @@ export default function Medicao() {
   // histórico de ações NESTA sessão p/ o Ctrl+Z: 'criar' (desfaz = apaga) e 'excluir' (desfaz = recria)
   const undoStackRef = useRef<Array<
     | { tipo: 'criar'; id: string }
-    | { tipo: 'excluir'; dados: Parameters<typeof createMedicao>[0] }
+    | { tipo: 'excluir'; id: string } // soft delete → desfazer = restaurar o mesmo registro
   >>([]);
   // ferramenta ativa: desenhar traço, preencher área (balde) ou desenhar linha auxiliar
   const [tool, setTool] = useState<'desenho' | 'preencher' | 'aux' | 'offset' | 'linha' | 'selecionar'>('desenho');
@@ -1100,7 +1101,6 @@ export default function Medicao() {
   }, [pontos, tipoAtual, tool, auxDraft, obraId, sistema, apresentar]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const excluir = async (id: string) => {
-    // guarda os dados antes de apagar, p/ o Ctrl+Z poder recriar
     const m = medicoes.find(x => x.id === id);
     if (
       m && tracoTravado(m) &&
@@ -1109,25 +1109,8 @@ export default function Medicao() {
       return;
     }
     try {
-      await deleteMedicao(id);
-      if (m) {
-        undoStackRef.current.push({
-          tipo: 'excluir',
-          dados: {
-            obra_id: m.obra_id,
-            planta_id: m.planta_id,
-            sistema: m.sistema,
-            status: m.status,
-            tipo: m.tipo,
-            pontos: m.pontos,
-            comprimento: m.comprimento,
-            descricao: m.descricao ?? null,
-            periodo_id: m.periodo_id ?? null,
-            empreiteiro_id: m.empreiteiro_id ?? null,
-            created_by: m.created_by ?? null,
-          },
-        });
-      }
+      await deleteMedicao(id); // soft delete: some da tela, fica no banco
+      undoStackRef.current.push({ tipo: 'excluir', id }); // Ctrl+Z restaura o mesmo registro
       if (selId === id) setSelId(null);
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
       queryClient.invalidateQueries({ queryKey: ['medicao-periodos', obraId, sistema] });
@@ -1149,7 +1132,7 @@ export default function Medicao() {
         await deleteMedicao(acao.id);
         toast({ title: 'Desfeito', description: 'Último traço removido.' });
       } else {
-        await createMedicao(acao.dados);
+        await restoreMedicao(acao.id);
         toast({ title: 'Desfeito', description: 'Exclusão desfeita — traço de volta.' });
       }
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
@@ -1252,8 +1235,8 @@ export default function Medicao() {
     const feito = metragemPorPeriodo[p.id] || 0;
     const aviso =
       feito > 0
-        ? `Excluir a medição ${p.competencia}? Os traços dela (${fmt(feito)} ${unidade}) voltam para a "medição inicial" — não somem do mapa.`
-        : `Excluir a medição ${p.competencia}?`;
+        ? `Excluir a medição ${p.competencia}? Ela sai da lista (os traços — ${fmt(feito)} ${unidade} — seguem no mapa). Fica guardada no banco e dá p/ recuperar.`
+        : `Excluir a medição ${p.competencia}? Fica guardada no banco e dá p/ recuperar.`;
     if (!window.confirm(aviso)) return;
     try {
       await deletePeriodo(p.id);
@@ -2211,7 +2194,7 @@ export default function Medicao() {
                         size="icon"
                         className="h-7 w-7 text-destructive"
                         onClick={() => excluirPeriodo(p)}
-                        title="Excluir esta medição (os traços voltam p/ a medição inicial, não somem do mapa)"
+                        title="Excluir esta medição (sai da lista, traços seguem no mapa; fica recuperável)"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
