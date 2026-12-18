@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import DxfParser from 'dxf-parser';
-import { Loader2, ZoomIn, ZoomOut, RotateCcw, Trash2, Undo2, Check, X, Ruler, Layers, Eye, EyeOff, Maximize2 } from 'lucide-react';
+import { Loader2, ZoomIn, ZoomOut, RotateCcw, Trash2, Undo2, Check, X, Ruler, Layers, Eye, EyeOff, Maximize2, Plus, Lock, Unlock, FileText, CalendarClock } from 'lucide-react';
 import { parseDxfToSvg, DxfSvgData, DxfLayer } from '@/lib/dxfRenderer';
 import { preencherArea } from '@/lib/boundaryFill';
 import {
@@ -11,14 +11,24 @@ import {
   createMedicao,
   deleteMedicao,
   updateMedicaoStatus,
+  updateMedicaoEmpreiteiro,
   fetchMedicaoPlantas,
   upsertMedicaoPlanta,
   uploadFile,
+  fetchPeriodos,
+  criarNovaMedicao,
+  fecharPeriodo,
+  reabrirPeriodo,
+  updatePeriodoEmpreiteiro,
+  fetchEmpreiteiros,
+  fetchEmpreiteiroObras,
   Medicao,
   MedicaoSistema,
   MedicaoStatus,
   MedicaoPonto,
+  MedicaoPeriodo,
 } from '@/services/api';
+import { exportMedicaoPdf, MedicaoPdfServico, MedicaoPdfLinha } from '@/lib/exportMedicaoPdf';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
@@ -35,6 +45,16 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Badge } from '@/components/ui/badge';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 
 // ------- catálogos -------
 const SISTEMAS: { id: MedicaoSistema; nome: string; tipo: 'linha' | 'area' }[] = [
@@ -136,6 +156,10 @@ export default function Medicao() {
   const [statusVisivel, setStatusVisivel] = useState<Record<string, boolean>>({ feito_pago: true, feito_diferente: true, nao_fazer: true });
   const [destacarRede, setDestacarRede] = useState(false); // escurece lotes e realça a rede do serviço
   const [apresentar, setApresentar] = useState(false); // modo tela cheia
+  // --- medições quinzenais ---
+  const [periodoDestaque, setPeriodoDestaque] = useState<string | null>(null); // visualizar só uma quinzena no mapa
+  const [relatorioAberto, setRelatorioAberto] = useState(false);
+  const [criandoMedicao, setCriandoMedicao] = useState(false);
   const statusKey = (s: MedicaoStatus) => (s === 'feito_medir' ? 'feito_pago' : s);
   const statusVisivelDe = (s: MedicaoStatus) => statusVisivel[statusKey(s)] ?? true;
 
@@ -186,6 +210,88 @@ export default function Medicao() {
     queryFn: () => fetchMedicoes(obraId, sistema),
     enabled: !!obraId,
   });
+
+  // medições quinzenais (períodos) deste obra+serviço — a mais nova primeiro
+  const { data: periodos = [] } = useQuery({
+    queryKey: ['medicao-periodos', obraId, sistema],
+    queryFn: () => fetchPeriodos(obraId, sistema),
+    enabled: !!obraId,
+  });
+  const periodoAberto = useMemo(() => periodos.find(p => p.status === 'aberta') || null, [periodos]);
+  const periodoById = useMemo(
+    () => Object.fromEntries(periodos.map(p => [p.id, p])) as Record<string, MedicaoPeriodo>,
+    [periodos],
+  );
+
+  // empreiteiros (p/ vincular a quem executou) — prioriza os vinculados à obra
+  const { data: empreiteiros = [] } = useQuery({ queryKey: ['empreiteiros'], queryFn: fetchEmpreiteiros });
+  const { data: empreiteiroObras = [] } = useQuery({ queryKey: ['empreiteiro-obras'], queryFn: fetchEmpreiteiroObras });
+  const empreiteirosObra = useMemo(() => {
+    const ativos = empreiteiros.filter(e => e.ativo);
+    const ids = new Set(empreiteiroObras.filter(e => e.obra_id === obraId).map(e => e.empreiteiro_id));
+    const vinc = ativos.filter(e => ids.has(e.id));
+    return vinc.length ? vinc : ativos;
+  }, [empreiteiros, empreiteiroObras, obraId]);
+  const empreiteiroNome = useMemo(
+    () => (id: string | null | undefined) => (id ? empreiteiros.find(e => e.id === id)?.razao_social ?? '—' : '—'),
+    [empreiteiros],
+  );
+
+  // um traço está "travado" (só leitura) se pertence a uma medição já fechada
+  const tracoTravado = (m: Medicao) =>
+    !!m.periodo_id && periodoById[m.periodo_id]?.status === 'fechada';
+
+  // metragem feita por período (o que foi feito naquela quinzena) — exclui "não será feito"
+  const metragemPorPeriodo = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const m of medicoes) {
+      if (!m.periodo_id || m.status === 'nao_fazer') continue;
+      map[m.periodo_id] = (map[m.periodo_id] || 0) + (Number(m.comprimento) || 0);
+    }
+    return map;
+  }, [medicoes]);
+
+  // relatório da obra inteira (todos os serviços) — só busca quando o modal abre
+  const { data: relatorioRaw } = useQuery({
+    queryKey: ['medicao-relatorio', obraId],
+    queryFn: async () => {
+      const [meds, pers] = await Promise.all([fetchMedicoes(obraId), fetchPeriodos(obraId)]);
+      return { meds, pers };
+    },
+    enabled: !!obraId && relatorioAberto,
+  });
+  const relatorioServicos: MedicaoPdfServico[] = useMemo(() => {
+    if (!relatorioRaw) return [];
+    const { meds, pers } = relatorioRaw;
+    const feita = (m: Medicao) => (m.status === 'nao_fazer' ? 0 : Number(m.comprimento) || 0);
+    return SISTEMAS.map(s => {
+      const un = s.tipo === 'area' ? 'm²' : 'm';
+      const medsS = meds.filter(m => m.sistema === s.id);
+      const persS = pers
+        .filter(p => p.sistema === s.id)
+        .slice()
+        .sort((a, b) => a.created_at.localeCompare(b.created_at)); // asc p/ acumular no tempo
+      const linhas: MedicaoPdfLinha[] = [];
+      let acum = 0;
+      const inicial = medsS.filter(m => !m.periodo_id).reduce((t, m) => t + feita(m), 0);
+      if (inicial > 0) {
+        acum += inicial;
+        linhas.push({ competencia: 'Medição inicial', periodo: '—', empreiteiro: '—', quinzena: inicial, acumulado: acum });
+      }
+      for (const p of persS) {
+        const q = medsS.filter(m => m.periodo_id === p.id).reduce((t, m) => t + feita(m), 0);
+        acum += q;
+        linhas.push({
+          competencia: p.competencia,
+          periodo: p.status === 'aberta' ? 'Aberta' : 'Fechada',
+          empreiteiro: empreiteiroNome(p.empreiteiro_id),
+          quinzena: q,
+          acumulado: acum,
+        });
+      }
+      return { sistema: s.nome, unidade: un, linhas, totalAcumulado: acum };
+    });
+  }, [relatorioRaw, empreiteiroNome]);
 
   // seleciona a 1a obra automaticamente
   useEffect(() => {
@@ -688,6 +794,8 @@ export default function Medicao() {
         tipo,
         pontos: pontosDxf,
         comprimento: medirDxf(pontosDxf, tipo),
+        periodo_id: periodoAberto?.id ?? null,            // entra na medição quinzenal aberta (se houver)
+        empreiteiro_id: periodoAberto?.empreiteiro_id ?? null, // quem executou (empreiteiro da medição)
         created_by: user?.id ?? null,
       });
       if (novo?.id) {
@@ -695,6 +803,7 @@ export default function Medicao() {
         setSelId(novo.id); // destaca o número dele na lista de feitos
       }
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+      queryClient.invalidateQueries({ queryKey: ['medicao-periodos', obraId, sistema] });
       setPontos([]);
       toast({ title: tipo === 'area' ? 'Área pintada' : 'Traço salvo' });
     } catch (err: any) {
@@ -992,6 +1101,14 @@ export default function Medicao() {
   const excluir = async (id: string) => {
     // guarda os dados antes de apagar, p/ o Ctrl+Z poder recriar
     const m = medicoes.find(x => x.id === id);
+    if (m && tracoTravado(m)) {
+      toast({
+        title: 'Medição fechada',
+        description: 'Este traço faz parte de uma medição já fechada. Reabra a medição para editar.',
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       await deleteMedicao(id);
       if (m) {
@@ -1006,12 +1123,15 @@ export default function Medicao() {
             pontos: m.pontos,
             comprimento: m.comprimento,
             descricao: m.descricao ?? null,
+            periodo_id: m.periodo_id ?? null,
+            empreiteiro_id: m.empreiteiro_id ?? null,
             created_by: m.created_by ?? null,
           },
         });
       }
       if (selId === id) setSelId(null);
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+      queryClient.invalidateQueries({ queryKey: ['medicao-periodos', obraId, sistema] });
       toast({ title: 'Traço removido', description: 'Ctrl+Z traz de volta.' });
     } catch (err: any) {
       toast({ title: 'Erro', description: err.message, variant: 'destructive' });
@@ -1034,6 +1154,7 @@ export default function Medicao() {
         toast({ title: 'Desfeito', description: 'Exclusão desfeita — traço de volta.' });
       }
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+      queryClient.invalidateQueries({ queryKey: ['medicao-periodos', obraId, sistema] });
     } catch (err: any) {
       undoStackRef.current.push(acao); // falhou → devolve pra pilha
       toast({ title: 'Erro ao desfazer', description: err.message, variant: 'destructive' });
@@ -1041,15 +1162,90 @@ export default function Medicao() {
   };
 
   // troca de obra/serviço zera o histórico de desfazer e a seleção (só vale na visão atual)
-  useEffect(() => { undoStackRef.current = []; setSelId(null); setHoverMedId(null); }, [obraId, sistema]);
+  useEffect(() => { undoStackRef.current = []; setSelId(null); setHoverMedId(null); setPeriodoDestaque(null); }, [obraId, sistema]);
 
   // rola a lista de feitos até o traço selecionado
   useEffect(() => { if (selId) selRowRef.current?.scrollIntoView({ block: 'nearest' }); }, [selId]);
 
   const mudarStatus = async (id: string, s: MedicaoStatus) => {
+    const m = medicoes.find(x => x.id === id);
+    if (m && tracoTravado(m)) {
+      toast({
+        title: 'Medição fechada',
+        description: 'Reabra a medição para alterar este traço.',
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       await updateMedicaoStatus(id, s);
       queryClient.invalidateQueries({ queryKey: ['medicoes', obraId, sistema] });
+      queryClient.invalidateQueries({ queryKey: ['medicao-periodos', obraId, sistema] });
+    } catch (err: any) {
+      toast({ title: 'Erro', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  // ------- medições quinzenais: abrir / fechar / reabrir / empreiteiro -------
+  const EMP_NENHUM = '__sem__';
+  const invalidarPeriodos = () => {
+    queryClient.invalidateQueries({ queryKey: ['medicao-periodos', obraId, sistema] });
+    queryClient.invalidateQueries({ queryKey: ['medicao-relatorio', obraId] });
+  };
+
+  const novaMedicao = async () => {
+    if (!obraId) return;
+    setCriandoMedicao(true);
+    try {
+      const nova = await criarNovaMedicao({
+        obra_id: obraId,
+        sistema,
+        created_by: user?.id ?? null,
+        empreiteiro_id: periodoAberto?.empreiteiro_id ?? null, // herda o empreiteiro da medição anterior
+      });
+      invalidarPeriodos();
+      setPeriodoDestaque(null);
+      toast({
+        title: 'Nova medição aberta',
+        description: periodoAberto
+          ? `Quinzena ${nova.competencia}. A medição anterior foi fechada.`
+          : `Quinzena ${nova.competencia}. A partir de agora o que você marcar entra nesta medição.`,
+      });
+    } catch (err: any) {
+      toast({ title: 'Erro ao abrir medição', description: err.message, variant: 'destructive' });
+    } finally {
+      setCriandoMedicao(false);
+    }
+  };
+
+  const fecharMedicao = async (id: string) => {
+    try {
+      await fecharPeriodo(id, user?.id ?? null);
+      invalidarPeriodos();
+      toast({ title: 'Medição fechada', description: 'Ela ficou só leitura. Use "Reabrir" se precisar ajustar.' });
+    } catch (err: any) {
+      toast({ title: 'Erro', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const reabrirMedicao = async (id: string) => {
+    try {
+      await reabrirPeriodo(id);
+      invalidarPeriodos();
+      toast({ title: 'Medição reaberta' });
+    } catch {
+      toast({
+        title: 'Não foi possível reabrir',
+        description: 'Já existe uma medição aberta neste serviço. Feche-a antes de reabrir esta.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const mudarEmpreiteiroPeriodo = async (id: string, empId: string | null) => {
+    try {
+      await updatePeriodoEmpreiteiro(id, empId);
+      invalidarPeriodos();
     } catch (err: any) {
       toast({ title: 'Erro', description: err.message, variant: 'destructive' });
     }
@@ -1163,6 +1359,61 @@ export default function Medicao() {
           </SelectContent>
         </Select>
 
+        {/* medição quinzenal: indicador + empreiteiro + nova + relatório */}
+        {!apresentar && obraId && (geo || dxfData) && (
+          <div className="flex items-center gap-1.5">
+            {periodoAberto ? (
+              <>
+                <span
+                  className="flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border bg-muted/50 px-2 text-xs font-medium"
+                  title={`Medição aberta — quinzena ${periodoAberto.competencia}. O que você marcar entra nela.`}
+                >
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: '#16a34a' }} />
+                  Medição {periodoAberto.competencia}
+                </span>
+                <Select
+                  value={periodoAberto.empreiteiro_id ?? EMP_NENHUM}
+                  onValueChange={v => mudarEmpreiteiroPeriodo(periodoAberto.id, v === EMP_NENHUM ? null : v)}
+                >
+                  <SelectTrigger className="h-8 w-40 text-xs" title="Empreiteiro que está executando esta medição">
+                    <SelectValue placeholder="Empreiteiro" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={EMP_NENHUM}>Sem empreiteiro</SelectItem>
+                    {empreiteirosObra.map(e => (
+                      <SelectItem key={e.id} value={e.id}>{e.razao_social}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            ) : (
+              <span className="px-1 text-xs text-muted-foreground">Sem medição aberta</span>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              disabled={criandoMedicao || !obraId}
+              onClick={novaMedicao}
+              title="Abre uma nova medição na quinzena atual (dia 1–15 / 16–fim) e fecha a anterior"
+            >
+              {criandoMedicao ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="mr-1 h-3.5 w-3.5" />}
+              Nova medição
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              disabled={!obraId}
+              onClick={() => setRelatorioAberto(true)}
+              title="Relatório de medições por quinzena e empreiteiro"
+            >
+              <FileText className="mr-1 h-3.5 w-3.5" />
+              Relatório
+            </Button>
+          </div>
+        )}
+
         {/* escala em popover (ícone) */}
         {!apresentar && (
         <Popover>
@@ -1218,6 +1469,21 @@ export default function Medicao() {
 
         {/* totais + filtro (clicar no chip mostra/esconde aquele status no mapa) */}
         <div className="ml-auto flex items-center gap-1">
+          {!apresentar && (() => {
+            const foco = periodoDestaque ? periodoById[periodoDestaque] : periodoAberto;
+            if (!foco) return null;
+            const q = metragemPorPeriodo[foco.id] || 0;
+            return (
+              <span
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-dashed px-1.5 py-1 text-xs"
+                title={`Feito na medição ${foco.competencia}`}
+              >
+                <CalendarClock className="h-3.5 w-3.5 text-muted-foreground" />
+                <span className="hidden sm:inline">{periodoDestaque ? 'Nesta medição' : 'Nesta quinzena'}</span>
+                <span className="font-semibold">{fmt(q)} {unidade}</span>
+              </span>
+            );
+          })()}
           {STATUS_MARCAR.map(s => {
             const on = statusVisivel[s.id] ?? true;
             return (
@@ -1636,7 +1902,11 @@ export default function Medicao() {
                       const pts = (m.pontos || []).map(dxfParaPct);
                       if (pts.length < 2) return null;
                       const cor = statusCor(m.status);
-                      const fop = apresentar ? 0.55 : 0.35; // mais forte na apresentação
+                      // ao visualizar uma quinzena, escurece o que não é dela
+                      const dim = periodoDestaque ? m.periodo_id !== periodoDestaque : false;
+                      const fopBase = apresentar ? 0.55 : 0.35; // mais forte na apresentação
+                      const fop = dim ? 0.08 : fopBase;
+                      const sop = dim ? 0.12 : 1;
                       if (m.tipo === 'area') {
                         return (
                           <polygon
@@ -1645,6 +1915,7 @@ export default function Medicao() {
                             fill={cor}
                             fillOpacity={fop}
                             stroke={cor}
+                            strokeOpacity={sop}
                             strokeWidth={sw(apresentar ? 1.4 : 0.8)}
                             vectorEffect="non-scaling-stroke"
                           />
@@ -1656,6 +1927,7 @@ export default function Medicao() {
                           points={pointsStr(pts)}
                           fill="none"
                           stroke={cor}
+                          strokeOpacity={sop}
                           strokeWidth={sw(apresentar ? 2.2 : 1)}
                           vectorEffect="non-scaling-stroke"
                         />
@@ -1860,6 +2132,74 @@ export default function Medicao() {
         </>
       )}
 
+      {/* medições quinzenais (histórico) */}
+      {!apresentar && periodos.length > 0 && (
+        <Card className="shrink-0">
+          <CardContent className="p-2">
+            <div className="mb-1 flex items-center justify-between">
+              <p className="text-xs font-heading font-semibold">Medições quinzenais ({periodos.length})</p>
+              {periodoDestaque && (
+                <button className="text-[11px] text-accent underline" onClick={() => setPeriodoDestaque(null)}>
+                  ver todas no mapa
+                </button>
+              )}
+            </div>
+            <ScrollArea className="h-24">
+              <div className="space-y-1 pr-2">
+                {periodos.map(p => {
+                  const foco = periodoDestaque === p.id;
+                  const q = metragemPorPeriodo[p.id] || 0;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`flex items-center gap-2 rounded px-2 py-1 text-xs ${
+                        foco ? 'bg-accent/15 ring-1 ring-accent' : 'hover:bg-muted/50'
+                      }`}
+                    >
+                      <Badge variant={p.status === 'aberta' ? 'default' : 'secondary'} className="shrink-0">
+                        {p.status === 'aberta' ? 'Aberta' : 'Fechada'}
+                      </Badge>
+                      <span className="w-28 font-medium">{p.competencia}</span>
+                      <span className="w-20 font-semibold">{fmt(q)} {unidade}</span>
+                      <Select
+                        value={p.empreiteiro_id ?? EMP_NENHUM}
+                        onValueChange={v => mudarEmpreiteiroPeriodo(p.id, v === EMP_NENHUM ? null : v)}
+                      >
+                        <SelectTrigger className="h-7 w-44 text-xs"><SelectValue placeholder="Empreiteiro" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={EMP_NENHUM}>Sem empreiteiro</SelectItem>
+                          {empreiteirosObra.map(e => (
+                            <SelectItem key={e.id} value={e.id}>{e.razao_social}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="ml-auto h-7 w-7"
+                        onClick={() => setPeriodoDestaque(foco ? null : p.id)}
+                        title="Ver só esta medição no mapa"
+                      >
+                        {foco ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </Button>
+                      {p.status === 'aberta' ? (
+                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => fecharMedicao(p.id)} title="Fechar (travar) esta medição">
+                          <Lock className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : (
+                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => reabrirMedicao(p.id)} title="Reabrir esta medição para editar">
+                          <Unlock className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </ScrollArea>
+          </CardContent>
+        </Card>
+      )}
+
       {/* lista de traços (escondida na apresentação) */}
       {!apresentar && medicoes.length > 0 && (
         <Card className="shrink-0">
@@ -1871,6 +2211,7 @@ export default function Medicao() {
               <div className="space-y-1 pr-2">
                 {medicoes.map((m, idx) => {
                   const sel = m.id === selId;
+                  const travado = tracoTravado(m);
                   return (
                   <div
                     key={m.id}
@@ -1885,7 +2226,10 @@ export default function Medicao() {
                     <span className="w-24 font-semibold">
                       {fmt(Number(m.comprimento) || 0)} {m.tipo === 'area' ? 'm²' : 'm'}
                     </span>
-                    <Select value={m.status} onValueChange={v => mudarStatus(m.id, v as MedicaoStatus)}>
+                    {travado && (
+                      <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-label="Medição fechada" />
+                    )}
+                    <Select value={m.status} disabled={travado} onValueChange={v => mudarStatus(m.id, v as MedicaoStatus)}>
                       <SelectTrigger className="h-7 w-44 text-xs">
                         <SelectValue placeholder={statusNome(m.status)} />
                       </SelectTrigger>
@@ -1900,8 +2244,10 @@ export default function Medicao() {
                     <Button
                       variant="ghost"
                       size="icon"
+                      disabled={travado}
                       className="ml-auto h-7 w-7 text-destructive"
                       onClick={e => { e.stopPropagation(); excluir(m.id); }}
+                      title={travado ? 'Medição fechada — reabra para excluir' : 'Excluir traço'}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -1913,6 +2259,76 @@ export default function Medicao() {
           </CardContent>
         </Card>
       )}
+
+      {/* relatório de medições (por quinzena e empreiteiro) */}
+      <Dialog open={relatorioAberto} onOpenChange={setRelatorioAberto}>
+        <DialogContent className="max-h-[85vh] max-w-3xl overflow-auto">
+          <DialogHeader>
+            <DialogTitle>Relatório de medições</DialogTitle>
+            <DialogDescription>
+              {obras.find(o => o.id === obraId)?.nome} — por quinzena e empreiteiro. Metragem feita (exclui "não será feito assim").
+            </DialogDescription>
+          </DialogHeader>
+          {!relatorioRaw ? (
+            <div className="flex items-center justify-center py-10">
+              <Loader2 className="h-6 w-6 animate-spin text-accent" />
+            </div>
+          ) : relatorioServicos.every(s => s.linhas.length === 0) ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">Nenhuma medição lançada nesta obra.</p>
+          ) : (
+            <div className="space-y-5">
+              {relatorioServicos.filter(s => s.linhas.length > 0).map(s => (
+                <div key={s.sistema}>
+                  <div className="mb-1 flex items-baseline justify-between">
+                    <h3 className="text-sm font-heading font-semibold">{s.sistema}</h3>
+                    <span className="text-xs text-muted-foreground">
+                      Acumulado: <strong>{fmt(s.totalAcumulado)} {s.unidade}</strong>
+                    </span>
+                  </div>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Medição</TableHead>
+                        <TableHead>Situação</TableHead>
+                        <TableHead>Empreiteiro</TableHead>
+                        <TableHead className="text-right">Na quinzena</TableHead>
+                        <TableHead className="text-right">Acumulado</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {s.linhas.map((l, i) => (
+                        <TableRow key={i}>
+                          <TableCell className="font-medium">{l.competencia}</TableCell>
+                          <TableCell>{l.periodo}</TableCell>
+                          <TableCell>{l.empreiteiro}</TableCell>
+                          <TableCell className="text-right">{fmt(l.quinzena)} {s.unidade}</TableCell>
+                          <TableCell className="text-right">{fmt(l.acumulado)} {s.unidade}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setRelatorioAberto(false)}>Fechar</Button>
+            <Button
+              disabled={!relatorioRaw || relatorioServicos.every(s => s.linhas.length === 0)}
+              onClick={() =>
+                exportMedicaoPdf({
+                  obraNome: obras.find(o => o.id === obraId)?.nome ?? 'Obra',
+                  geradoEm: new Date().toLocaleString('pt-BR'),
+                  autor: '',
+                  servicos: relatorioServicos,
+                })
+              }
+            >
+              <FileText className="mr-1 h-4 w-4" /> Exportar PDF
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -526,6 +526,8 @@ export interface Medicao {
   pontos: MedicaoPonto[];
   comprimento: number | null;
   descricao?: string | null;
+  periodo_id?: string | null;      // a qual medição quinzenal este traço pertence (null = inicial)
+  empreiteiro_id?: string | null;  // quem executou este trecho (override do empreiteiro do período)
   created_by?: string | null;
   created_at: string;
 }
@@ -551,6 +553,120 @@ export async function updateMedicaoStatus(id: string, status: MedicaoStatus) {
 
 export async function deleteMedicao(id: string) {
   const { error } = await paverDb.from('paver_medicoes' as any).delete().eq('id', id);
+  if (error) throw error;
+}
+
+export async function updateMedicaoEmpreiteiro(id: string, empreiteiro_id: string | null) {
+  const { error } = await paverDb.from('paver_medicoes' as any)
+    .update({ empreiteiro_id } as any).eq('id', id);
+  if (error) throw error;
+}
+
+// ======================= Medições quinzenais (período = "a medição") =======================
+// Uma medição por obra+serviço por quinzena; soma à anterior; a anterior trava ao abrir a nova.
+export interface MedicaoPeriodo {
+  id: string;
+  obra_id: string;
+  sistema: MedicaoSistema;
+  competencia: string;       // rótulo humano, ex. "16–31/12/2026"
+  data_inicio: string;       // 'YYYY-MM-DD'
+  data_fim: string;          // 'YYYY-MM-DD'
+  status: 'aberta' | 'fechada';
+  empreiteiro_id: string | null;
+  created_by: string | null;
+  created_at: string;
+  closed_at: string | null;
+  closed_by: string | null;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/** Quinzena vigente (dia 1–15 = 1ª; 16–fim = 2ª), igual ao Controle de SST. */
+export function quinzenaDe(d: Date = new Date()): { competencia: string; data_inicio: string; data_fim: string } {
+  const ano = d.getFullYear();
+  const mes = d.getMonth(); // 0-based
+  const dia = d.getDate();
+  const primeira = dia <= 15;
+  const diaIni = primeira ? 1 : 16;
+  const diaFim = primeira ? 15 : new Date(ano, mes + 1, 0).getDate();
+  const mm = pad2(mes + 1);
+  return {
+    competencia: `${pad2(diaIni)}–${pad2(diaFim)}/${mm}/${ano}`,
+    data_inicio: `${ano}-${mm}-${pad2(diaIni)}`,
+    data_fim: `${ano}-${mm}-${pad2(diaFim)}`,
+  };
+}
+
+export async function fetchPeriodos(obraId: string, sistema?: MedicaoSistema) {
+  let q = paverDb.from('paver_medicao_periodos' as any).select('*').eq('obra_id', obraId);
+  if (sistema) q = q.eq('sistema', sistema);
+  const { data, error } = await q.order('created_at', { ascending: false });
+  if (error) throw error;
+  return data as unknown as MedicaoPeriodo[];
+}
+
+export async function fetchPeriodoAberto(obraId: string, sistema: MedicaoSistema) {
+  const { data, error } = await paverDb
+    .from('paver_medicao_periodos' as any)
+    .select('*')
+    .eq('obra_id', obraId)
+    .eq('sistema', sistema)
+    .eq('status', 'aberta')
+    .maybeSingle();
+  if (error) throw error;
+  return (data as unknown as MedicaoPeriodo) || null;
+}
+
+/** Abre uma nova medição na quinzena vigente; fecha (trava) a anterior do mesmo obra+serviço. */
+export async function criarNovaMedicao(args: {
+  obra_id: string;
+  sistema: MedicaoSistema;
+  created_by: string | null;
+  empreiteiro_id?: string | null;
+}): Promise<MedicaoPeriodo> {
+  const aberta = await fetchPeriodoAberto(args.obra_id, args.sistema);
+  if (aberta) await fecharPeriodo(aberta.id, args.created_by);
+  const q = quinzenaDe();
+  const { data, error } = await paverDb
+    .from('paver_medicao_periodos' as any)
+    .insert({
+      obra_id: args.obra_id,
+      sistema: args.sistema,
+      competencia: q.competencia,
+      data_inicio: q.data_inicio,
+      data_fim: q.data_fim,
+      status: 'aberta',
+      empreiteiro_id: args.empreiteiro_id ?? null,
+      created_by: args.created_by,
+    } as any)
+    .select()
+    .single();
+  if (error) throw error;
+  return data as unknown as MedicaoPeriodo;
+}
+
+export async function fecharPeriodo(id: string, closed_by: string | null) {
+  const { error } = await paverDb
+    .from('paver_medicao_periodos' as any)
+    .update({ status: 'fechada', closed_at: new Date().toISOString(), closed_by } as any)
+    .eq('id', id);
+  if (error) throw error;
+}
+
+/** Reabre uma medição fechada. Falha se já houver outra aberta no mesmo obra+serviço (índice único). */
+export async function reabrirPeriodo(id: string) {
+  const { error } = await paverDb
+    .from('paver_medicao_periodos' as any)
+    .update({ status: 'aberta', closed_at: null, closed_by: null } as any)
+    .eq('id', id);
+  if (error) throw error;
+}
+
+export async function updatePeriodoEmpreiteiro(id: string, empreiteiro_id: string | null) {
+  const { error } = await paverDb
+    .from('paver_medicao_periodos' as any)
+    .update({ empreiteiro_id } as any)
+    .eq('id', id);
   if (error) throw error;
 }
 
