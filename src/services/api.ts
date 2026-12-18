@@ -528,12 +528,14 @@ export interface Medicao {
   descricao?: string | null;
   periodo_id?: string | null;      // a qual medição quinzenal este traço pertence (null = inicial)
   empreiteiro_id?: string | null;  // quem executou este trecho (override do empreiteiro do período)
+  deleted_at?: string | null;      // soft delete: se preenchido, está escondido (recuperável)
   created_by?: string | null;
   created_at: string;
 }
 
 export async function fetchMedicoes(obraId: string, sistema?: MedicaoSistema) {
-  let q = paverDb.from('paver_medicoes' as any).select('*').eq('obra_id', obraId);
+  // só os visíveis: deleted_at = null (soft delete, ver deleteMedicao)
+  let q = paverDb.from('paver_medicoes' as any).select('*').eq('obra_id', obraId).is('deleted_at', null);
   if (sistema) q = q.eq('sistema', sistema);
   const { data, error } = await q.order('created_at', { ascending: true });
   if (error) throw error;
@@ -551,8 +553,24 @@ export async function updateMedicaoStatus(id: string, status: MedicaoStatus) {
   if (error) throw error;
 }
 
+/**
+ * SOFT DELETE: não apaga do banco — marca `deleted_at` e some da tela. Fica guardado
+ * p/ recuperação (restoreMedicao / SQL) caso alguém exclua algo que não devia.
+ */
 export async function deleteMedicao(id: string) {
-  const { error } = await paverDb.from('paver_medicoes' as any).delete().eq('id', id);
+  const { error } = await paverDb
+    .from('paver_medicoes' as any)
+    .update({ deleted_at: new Date().toISOString() } as any)
+    .eq('id', id);
+  if (error) throw error;
+}
+
+/** Restaura um traço excluído (desfaz o soft delete). */
+export async function restoreMedicao(id: string) {
+  const { error } = await paverDb
+    .from('paver_medicoes' as any)
+    .update({ deleted_at: null } as any)
+    .eq('id', id);
   if (error) throw error;
 }
 
@@ -577,6 +595,7 @@ export interface MedicaoPeriodo {
   created_at: string;
   closed_at: string | null;
   closed_by: string | null;
+  deleted_at?: string | null; // soft delete
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -598,7 +617,7 @@ export function quinzenaDe(d: Date = new Date()): { competencia: string; data_in
 }
 
 export async function fetchPeriodos(obraId: string, sistema?: MedicaoSistema) {
-  let q = paverDb.from('paver_medicao_periodos' as any).select('*').eq('obra_id', obraId);
+  let q = paverDb.from('paver_medicao_periodos' as any).select('*').eq('obra_id', obraId).is('deleted_at', null);
   if (sistema) q = q.eq('sistema', sistema);
   const { data, error } = await q.order('created_at', { ascending: false });
   if (error) throw error;
@@ -612,6 +631,7 @@ export async function fetchPeriodoAberto(obraId: string, sistema: MedicaoSistema
     .eq('obra_id', obraId)
     .eq('sistema', sistema)
     .eq('status', 'aberta')
+    .is('deleted_at', null)
     .maybeSingle();
   if (error) throw error;
   return (data as unknown as MedicaoPeriodo) || null;
@@ -671,11 +691,15 @@ export async function updatePeriodoEmpreiteiro(id: string, empreiteiro_id: strin
 }
 
 /**
- * Exclui uma medição (período). Os traços dela NÃO somem: a FK é `on delete set null`,
- * então eles voltam pra "medição inicial" (periodo_id = null) e seguem no mapa/acumulado.
+ * SOFT DELETE da medição (período): some da lista mas fica no banco (recuperável).
+ * Os traços mantêm o vínculo (periodo_id) e seguem no mapa/acumulado; se o período
+ * for restaurado, eles reaparecem na medição certinha.
  */
 export async function deletePeriodo(id: string) {
-  const { error } = await paverDb.from('paver_medicao_periodos' as any).delete().eq('id', id);
+  const { error } = await paverDb
+    .from('paver_medicao_periodos' as any)
+    .update({ deleted_at: new Date().toISOString() } as any)
+    .eq('id', id);
   if (error) throw error;
 }
 
